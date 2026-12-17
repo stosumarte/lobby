@@ -1,0 +1,96 @@
+# lobby
+
+The room every new terminal tab opens in.
+
+![lobby](docs/screenshot.png)
+
+Open a tab and lobby greets you. Press enter, or just wait five seconds, and you get your usual shell.
+Or pick a project and land in its folder with [Claude Code](https://claude.com/claude-code) already running.
+
+- **Launchers** on top: shell, claude, anything you put in the config. The first one starts by itself.
+- **Your projects as a tree**: one section per projects folder, `_groups` inside them fold away.
+- **New project**: pick where it goes, type a name, the folder is created and claude starts inside it.
+- **Details** beside the tree: git branch and changes, Claude sessions already open in that folder.
+- **Search** by scattered letters: `/` then `lwl` finds `led_wall`.
+- One file, Python 3 standard library only. Any error drops you into the shell, so a tab is never stuck.
+
+## Install
+
+```sh
+mkdir -p ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/stosumarte/lobby/main/lobby -o ~/.local/bin/lobby
+chmod +x ~/.local/bin/lobby
+```
+
+Try it by hand with `~/.local/bin/lobby`. To get it in every new tab, make it tmux's default command,
+in `~/.tmux.conf`:
+
+```tmux
+set -g default-command "$HOME/.local/bin/lobby"
+```
+
+then `tmux source-file ~/.tmux.conf`. It applies to new windows and new panes. With iTerm2's tmux
+integration (`tmux -CC`) every new tab is a tmux window, so it opens on lobby too.
+
+Needs Python 3: on macOS `/usr/bin/python3` comes with the Command Line Tools (`xcode-select --install`).
+Built and used on macOS; Linux should work but is untested.
+
+## Keys
+
+| key | does |
+| --- | --- |
+| `↑` `↓` | move (also `ctrl-p` `ctrl-n`, page up/down, mouse wheel) |
+| `←` `→` | fold and unfold a section or group |
+| `enter` | start the launcher, open claude in the project, fold a section |
+| `s` | shell in the project folder |
+| `r` | resume one of the project's past Claude conversations |
+| `g` | jump to the Claude session already open in that project (tmux) |
+| `o` | reveal the folder in Finder |
+| `/` | search; `esc` clears it |
+| `esc` `q` | start the first launcher (your shell) |
+
+Any key stops the countdown.
+
+## Config
+
+Optional: `~/.config/lobby/config.ini`. Every key has a default; `lobby --print-config` prints them all.
+
+```ini
+[lobby]
+# seconds before the first launcher starts; 0 waits forever
+timeout = 5
+# xterm-256 colour of the title bar and the highlight
+accent = 209
+
+[projects]
+# folders shown as sections, comma separated, ~ and globs allowed
+roots = ~/Projects/work, ~/Projects/own
+# subfolders starting with this are groups of projects
+group_prefix = _
+open = claude
+resume = claude --resume
+# new project names: lowercase, spaces and dashes become underscores
+snake_case_names = yes
+
+[launchers]
+# top to bottom: label = command (empty = plain shell); replaces the default list
+shell =
+claude = claude
+btop = btop
+```
+
+How the tree is read: every folder in `roots` is a section, and each of its subfolders is a project.
+A subfolder whose name starts with `_` is a group, and the folders inside it are projects.
+A folder that holds just one folder opens on that one.
+
+`lobby --check` prints the tree it would show and runs its self-checks, without a terminal.
+
+## Arturo
+
+If the Arturo plugin for Claude Code is installed, lobby also shows each project's last handoff,
+open and overdue todos and where it stands, and opens known projects with `/inizio <project>`.
+Turn it off with `enabled = off` in an `[arturo]` section.
+
+## License
+
+MIT
