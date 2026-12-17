@@ -81,7 +81,7 @@ To update, run the `curl` line again. `lobby --version` tells which one you have
 | `o` | reveal the folder in Finder |
 | `/` | search; `esc` clears it |
 | `esc` `q` | start the first launcher (your shell) |
-| `c` | open the setup screen: language and project folders |
+| `c` | open the setup screen: language, theme, timer, order, how project sessions start, project folders |
 | `u` | update lobby, when the title bar shows a new version: `brew upgrade`, `git pull` or a fresh download, depending on how it was installed |
 
 Any key stops the countdown.
@@ -90,6 +90,13 @@ Any key stops the countdown.
 
 The first time lobby opens, with no config yet, it asks which folders hold your projects.
 Its first row picks the language, English or Italian: only the labels change, the keys stay the same.
+The second picks the colour theme (claude, ember, ocean, forest, violet, mono), shown as you switch.
+The third sets the timer of the first launcher: never, or 3 to 30 seconds.
+The fourth orders the projects: A to Z, or recent first (the newest of Arturo's last handoff,
+the folder's last change and the last git change).
+With the Arturo plugin installed, a fifth row picks how a project session starts: with `/inizio <project>`, or empty.
+`enter` on these rows opens their list (`←→` steps through it), `enter` or `space` ticks a folder,
+`s` saves after a yes, and `esc` leaves, asking first only if something changed. The mouse works too.
 Every folder you tick becomes a category in the tree, named after the folder: tick `~/Projects`
 for one category, or the folders inside it for one category each. Or press `a`: Claude Code starts
 in the tab, looks at your folders (and your projects, when the Arturo plugin is installed), proposes a
@@ -104,8 +111,10 @@ Optional: `~/.config/lobby/config.ini`. Every key has a default; `lobby --print-
 autostart = yes
 # seconds before the first launcher starts; 0 waits forever
 timeout = 5
-# xterm-256 colour of the title bar and the highlight
-accent = 209
+# colours: claude, ember, ocean, forest, violet or mono (256-colour terminals)
+theme = claude
+# xterm-256 colour of the title bar and the highlight; empty = the theme's
+accent =
 # once a day, ask GitHub for the newest release and show it in the title bar
 check_updates = yes
 # what you read: en, it, or auto (from $LANG); keys are the same in every language
@@ -116,6 +125,8 @@ language = auto
 roots = ~/Projects/work, ~/Projects/own
 # subfolders starting with this are groups of projects
 group_prefix = _
+# order of the projects: name (A to Z) or recent (worked on last at the top)
+sort = name
 open = claude
 resume = claude --resume
 # new project names: lowercase, spaces and dashes become underscores
@@ -137,7 +148,8 @@ A subfolder whose name starts with `_` is a group, and the folders inside it are
 
 If the Arturo plugin for Claude Code is installed, lobby also shows each project's last handoff,
 open and overdue todos and where it stands, and opens known projects with `/inizio <project>`.
-Turn it off with `enabled = off` in an `[arturo]` section.
+Turn it off with `enabled = off` in an `[arturo]` section; `inizio = no` keeps the rest and opens projects
+in an empty Claude session.
 
 ## Releasing
 
