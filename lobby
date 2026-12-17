@@ -20,7 +20,8 @@ Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
 Dry run without a terminal: lobby --check · version: lobby --version
 Python 3 standard library only (tested on 3.9). Any error falls back to the shell.
 """
-import configparser, curses, glob, json, os, pwd, re, shlex, shutil, subprocess, sys, textwrap, time
+import configparser, curses, glob, json, os, pwd, re, shlex, shutil, subprocess, sys, textwrap, threading, time
+import urllib.request
 from pathlib import Path
 
 __version__ = "0.2.1"  # bump it and push to main: CI checks the script and publishes the release
@@ -29,6 +30,8 @@ HOME = Path.home()
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
 LOGIN = "-" + os.path.basename(SHELL)
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lobby" / "config.ini"
+LATEST_PATH = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "lobby" / "latest"
+REPO = "stosumarte/lobby"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 REVEAL = "open" if sys.platform == "darwin" else "xdg-open"
@@ -41,6 +44,8 @@ DEFAULT_CONFIG = """\
 timeout = 5
 # xterm-256 colour of the title bar and the highlight
 accent = 209
+# once a day, ask GitHub for the newest release and show it in the title bar
+check_updates = yes
 
 [projects]
 # folders shown as sections, comma separated, ~ and globs allowed
@@ -85,10 +90,19 @@ def load_config():
 
 # ── launching: every path ends in a shell ─────────────────────────────────────────────
 
+def set_title(text):
+    """OSC 2: the tab title in the terminal, the pane title inside tmux."""
+    if sys.stdout.isatty():
+        sys.stdout.write(f"\033]2;{text}\007")
+        sys.stdout.flush()
+
+
 def launch(folder=None, cmd=None):
     """No cmd: plain login shell. With cmd: run it in folder, then leave a shell there.
     LOBBY=1 tells a shell rc that starts lobby not to start it again (see README)."""
     os.environ["LOBBY"] = "1"
+    # replaces "lobby" in the tab; programs that write their own title (claude) overwrite it
+    set_title(os.path.basename(folder or "") or (cmd or "shell").split()[0])
     if not cmd:
         if folder:
             os.chdir(folder)
@@ -98,6 +112,44 @@ def launch(folder=None, cmd=None):
 
 
 # ── data: folders, Arturo, Claude sessions, git ───────────────────────────────────────
+
+def version_key(v):
+    return tuple(int(n) for n in re.findall(r"\d+", v))
+
+
+class Updates:
+    """The newest release on GitHub: read from the cache, asked again in the background once a day."""
+    def __init__(self, enabled):
+        self.latest = ""
+        if not enabled:
+            return
+        try:
+            self.latest = LATEST_PATH.read_text().strip()
+            fresh = time.time() - LATEST_PATH.stat().st_mtime < 86400
+        except OSError:
+            fresh = False
+        if not fresh:  # offline: no cache write, so the next lobby asks again
+            threading.Thread(target=self.fetch, daemon=True).start()
+
+    def fetch(self):
+        try:
+            url = f"https://api.github.com/repos/{REPO}/releases/latest"
+            with urllib.request.urlopen(url, timeout=5) as r:
+                latest = json.load(r)["tag_name"].lstrip("v")
+            LATEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+            tmp = LATEST_PATH.with_suffix(".tmp")
+            tmp.write_text(latest + "\n")
+            os.replace(tmp, LATEST_PATH)  # a lobby exec'd mid-write leaves no half file
+            self.latest = latest
+        except Exception:
+            pass
+
+    def notice(self):
+        if not self.latest or version_key(self.latest) <= version_key(__version__):
+            return ""
+        how = "brew upgrade lobby" if "/Cellar/" in os.path.realpath(__file__) else f"github.com/{REPO}"
+        return f"{self.latest} available · {how}"
+
 
 def find_arturo():
     found = shutil.which("arturo")
@@ -204,12 +256,15 @@ def build_tree(cfg, arturo):
     by_slug = {p["slug"]: p for p in arturo.projects}
     used = set()
 
+    def known(d):
+        return by_path.get(str(d)) or by_slug.get(re.sub(r"[_.\s]", "-", d.name.lower()))
+
     def project(d, base):
-        d = collapse(d)
-        p = by_path.get(str(d)) or by_slug.get(re.sub(r"[_.\s]", "-", d.name.lower()))
+        c = collapse(d)
+        p = known(c) or known(d)  # es4100/kicad is the es4100 project, not "kicad"
         if p:
             used.add(p["slug"])
-        return Node(str(d.relative_to(base)), "project", str(d), p)
+        return Node(str(c.relative_to(base)), "project", str(c), p)
 
     top = []
     for label, cmd in cfg.items("launchers"):
@@ -310,6 +365,7 @@ def init_colors(accent):
 class App:
     def __init__(self, scr, cfg):
         self.scr, self.cfg = scr, cfg
+        self.updates = Updates(cfg.getboolean("lobby", "check_updates"))
         self.arturo = Arturo(cfg.get("arturo", "enabled"))
         self.top = build_tree(cfg, self.arturo)
         self.sessions = open_sessions()
@@ -421,10 +477,15 @@ class App:
         now = time.localtime()
         hhmm = time.strftime("%H:%M")
         clock = f"{DAYS[now.tm_wday]} {MONTHS[now.tm_mon - 1]} {now.tm_mday} · {hhmm}  "
-        if w < len(clock) + 11:  # "  ◆ lobby" needs 9 columns plus a gap
-            clock = f"{hhmm}  " if w >= 18 else ""
+        left = len(f"  ◆ lobby {__version__}")
+        if w < len(clock) + left + 2:
+            clock = f"{hhmm}  " if w >= left + 9 else ""
         self.put(0, 0, " " * w, self.color(TITLE))
-        self.put(0, 2, "◆ lobby", self.color(TITLE) | curses.A_BOLD)
+        x = self.put(0, 2, "◆ lobby", self.color(TITLE) | curses.A_BOLD)
+        x = self.put(0, x, f" {__version__}", self.color(TITLE))
+        notice = self.updates.notice()
+        if notice and x + 3 + len(notice) + 2 + len(clock) <= w:
+            self.put(0, x + 3, notice, self.color(TITLE))
         if clock:
             self.put(0, w - len(clock), clock, self.color(TITLE))
 
@@ -841,6 +902,7 @@ if __name__ == "__main__":
         cfg = load_config()
         if sys.stdin.isatty():
             os.environ.setdefault("ESCDELAY", "25")
+            set_title("lobby")
             choice = curses.wrapper(main, cfg)
     except KeyboardInterrupt:
         pass

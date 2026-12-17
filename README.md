@@ -82,6 +82,8 @@ Optional: `~/.config/lobby/config.ini`. Every key has a default; `lobby --print-
 timeout = 5
 # xterm-256 colour of the title bar and the highlight
 accent = 209
+# once a day, ask GitHub for the newest release and show it in the title bar
+check_updates = yes
 
 [projects]
 # folders shown as sections, comma separated, ~ and globs allowed
