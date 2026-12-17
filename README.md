@@ -119,4 +119,4 @@ the release, with the commits since the last one as notes. Pushes that keep the 
 
 ## License
 
-MIT
+GNU GPL v3 ([LICENSE](LICENSE)): use it, change it, share it; shared changes stay open under the same license.

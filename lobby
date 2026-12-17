@@ -1,4 +1,6 @@
 #!/usr/bin/python3
+# Copyright (c) 2026 stosumarte
+# SPDX-License-Identifier: GPL-3.0-only
 """lobby: the room every new terminal tab opens in.
 
 Every new tab opens on it in one of two ways (README has the details):
@@ -21,7 +23,7 @@ Python 3 standard library only (tested on 3.9). Any error falls back to the shel
 import configparser, curses, glob, json, os, pwd, re, shlex, shutil, subprocess, sys, textwrap, time
 from pathlib import Path
 
-__version__ = "0.2.0"  # bump it and push to main: CI checks the script and publishes the release
+__version__ = "0.2.1"  # bump it and push to main: CI checks the script and publishes the release
 
 HOME = Path.home()
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
