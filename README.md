@@ -16,13 +16,22 @@ Or pick a project and land in its folder with [Claude Code](https://claude.com/c
 
 ## Install
 
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install stosumarte/tap/lobby
+```
+
+Or as a single file:
+
 ```sh
 mkdir -p ~/.local/bin
 curl -fsSL https://github.com/stosumarte/lobby/releases/latest/download/lobby -o ~/.local/bin/lobby
 chmod +x ~/.local/bin/lobby
 ```
 
-Try it by hand with `~/.local/bin/lobby`. Then pick one of the two ways below to get it in every new tab.
+Try it by hand with `~/.local/bin/lobby` (Homebrew: `lobby`). Then pick one of the two ways below to get it in every new tab.
+The lines below use `~/.local/bin/lobby`: with Homebrew, put the path `which lobby` prints in its place.
 
 ### Without tmux
 
