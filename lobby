@@ -18,6 +18,8 @@ Keys: arrows move, left/right fold, enter launches, / searches, esc = first laun
 u updates lobby when the title bar shows a new version.
 On projects: s shell, r resume, g jump to an open session, o reveal the folder.
 Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
+First launch, with no config yet: a setup screen asks which folders hold your projects,
+or hands the job to Claude Code (a); lobby --setup opens it again.
 Dry run without a terminal: lobby --check · version: lobby --version
 Python 3 standard library only (tested on 3.9). Any error falls back to the shell.
 """
@@ -33,9 +35,67 @@ LOGIN = "-" + os.path.basename(SHELL)
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lobby" / "config.ini"
 LATEST_PATH = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "lobby" / "latest"
 REPO = "stosumarte/lobby"
-MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
-DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 REVEAL = "open" if sys.platform == "darwin" else "xdg-open"
+
+# ── language: only what you read changes, keys stay the same ──────────────────────────
+LANGUAGES = {"en": "English", "it": "Italiano"}
+MONTHS = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(),
+          "it": "gen feb mar apr mag giu lug ago set ott nov dic".split()}
+DAYS = {"en": "Mon Tue Wed Thu Fri Sat Sun".split(), "it": "lun mar mer gio ven sab dom".split()}
+IT = {  # English text -> Italian; {names} must match
+    "move": "muovi", "tick": "spunta", "fold": "piega", "save": "salva", "ask claude": "chiedi a claude",
+    "later": "dopo", "next": "avanti", "cancel": "annulla", "create": "crea", "back": "indietro",
+    "open": "apri", "clear": "cancella", "toggle": "apri/chiudi", "resume": "riprendi", "reveal": "mostra",
+    "jump": "vai", "start": "avvia", "search": "cerca", "LANGUAGE": "LINGUA", "FOLDERS": "CARTELLE",
+    "NEW PROJECT": "NUOVO PROGETTO", "new project": "nuovo progetto", "SETUP": "IMPOSTAZIONI",
+    "where": "dove", "name": "nome", "about": "info", "progress": "a che punto",
+    "state": "stato", "last": "ultimo", "todos": "todo", "session": "sessione",
+    "Runs `{cmd}` in the folder the window started in.": "Lancia `{cmd}` nella cartella in cui si è aperta la finestra.",
+    "A plain shell in the folder the window started in.": "Una shell nella cartella in cui si è aperta la finestra.",
+    "Pick where it goes, then name it: the folder is created and `{cmd}` starts inside it.":
+        "Scegli dove va, poi dagli un nome: la cartella viene creata e dentro parte `{cmd}`.",
+    "Arturo projects outside the project folders.": "Progetti di Arturo fuori dalle cartelle dei progetti.",
+    "{n} match": "{n} risultato", "{n} matches": "{n} risultati",
+    "{name} in {left}s · any key to stay": "{name} tra {left}s · un tasto qualsiasi per restare",
+    "{name} in {left}s": "{name} tra {left}s",
+    "{version} available · u to update": "{version} disponibile · u per aggiornare",
+    "tick the folders that hold your projects,": "spunta le cartelle che contengono i tuoi progetti,",
+    "or press a and Claude Code does it": "oppure premi a e lo fa Claude Code",
+    "Every folder you tick becomes a category in the tree, named after the folder; "
+    "the folders inside it are its projects.":
+        "Ogni cartella spuntata diventa una categoria dell'albero, col nome della cartella; "
+        "le cartelle che contiene sono i suoi progetti.",
+    "Tick ~/Projects for one category, or the folders inside it for one category each.":
+        "Spunta ~/Projects per avere una categoria sola, o le cartelle che contiene per averne una ciascuna.",
+    "Or press a: Claude Code starts in this tab, looks at your folders{arturo}, proposes a config "
+    "and writes it once you agree.":
+        "Oppure premi a: in questa scheda parte Claude Code, guarda le tue cartelle{arturo}, propone una "
+        "configurazione e la scrive quando sei d'accordo.",
+    " and your Arturo projects": " e i tuoi progetti di Arturo",
+    "Saved in {path}. Run lobby --setup to change it later.": "Si salva in {path}. Per cambiarla dopo: lobby --setup.",
+    "saved in {path}": "salvato in {path}",
+    "{n} projects · ←→ to fold": "{n} progetti · ←→ per aprire e chiudere",
+    "no handoff yet": "ancora nessun handoff", "not an Arturo project": "non è un progetto di Arturo",
+    "{n} open": "{n} aperti", "{n} overdue": "{n} scaduti", "{n} on hold": "{n} in pausa",
+    "{n} changed": "{n} modificati", "clean": "pulito", "working": "al lavoro", "idle": "ferma",
+    "type a valid folder name": "scrivi un nome di cartella valido", "already exists": "esiste già",
+    "session is outside tmux": "la sessione è fuori da tmux", "folder revealed": "cartella mostrata",
+}
+LANG = "en"
+
+
+def T(text, **values):
+    """What the screen shows for this English text, in the chosen language."""
+    return (IT.get(text, text) if LANG == "it" else text).format(**values)
+
+
+def set_language(cfg):
+    global LANG
+    lang = cfg.get("lobby", "language")
+    if lang == "auto":
+        env = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+        lang = "it" if env.startswith("it") else "en"
+    LANG = lang if lang in LANGUAGES else "en"
 
 DEFAULT_CONFIG = """\
 # lobby config. Every key is optional: missing keys keep these defaults.
@@ -47,6 +107,8 @@ timeout = 5
 accent = 209
 # once a day, ask GitHub for the newest release and show it in the title bar
 check_updates = yes
+# what you read: en, it, or auto (from $LANG); keys are the same in every language
+language = auto
 
 [projects]
 # folders shown as sections, comma separated, ~ and globs allowed
@@ -148,7 +210,7 @@ class Updates:
     def notice(self):
         if not self.latest or version_key(self.latest) <= version_key(__version__):
             return ""
-        return f"{self.latest} available · u to update"
+        return T("{version} available · u to update", version=self.latest)
 
     @staticmethod
     def command():
@@ -232,7 +294,10 @@ def git(folder):
 
 
 def short_date(iso):
-    return f"{MONTHS[int(iso[5:7]) - 1]} {int(iso[8:10])}" if iso and len(iso) >= 10 else ""
+    if not iso or len(iso) < 10:
+        return ""
+    month, day = MONTHS[LANG][int(iso[5:7]) - 1], int(iso[8:10])
+    return f"{day} {month}" if LANG == "it" else f"{month} {day}"
 
 
 # ── tree ──────────────────────────────────────────────────────────────────────────────
@@ -273,12 +338,13 @@ def build_tree(cfg, arturo):
 
     top = []
     for label, cmd in cfg.items("launchers"):
-        about = f"Runs `{cmd}` in the folder the window started in." if cmd else "A plain shell in the folder the window started in."
+        about = T("Runs `{cmd}` in the folder the window started in.", cmd=cmd) if cmd else \
+            T("A plain shell in the folder the window started in.")
         top.append(Node(label, "util", cmd=cmd or None, about=about))
     roots = root_folders(cfg)
     if roots:
-        top.append(Node("new project", "new", about="Pick where it goes, then name it: "
-                        f"the folder is created and `{cfg.get('projects', 'open')}` starts inside it."))
+        top.append(Node("new project", "new", about=T("Pick where it goes, then name it: the folder is created "
+                                                      "and `{cmd}` starts inside it.", cmd=cfg.get("projects", "open"))))
     for root in map(Path, roots):
         kids = []
         for d in subfolders(root, prefix):
@@ -297,9 +363,80 @@ def build_tree(cfg, arturo):
         d = os.path.expanduser(p.get("dove") or "")
         others.append(Node(p["slug"], "project", d if d and os.path.isdir(d) else str(HOME), p))
     if others:
-        top.append(Node("arturo", "section", about="Arturo projects outside the project folders.",
+        top.append(Node("arturo", "section", about=T("Arturo projects outside the project folders."),
                         children=others, open=False))
     return top
+
+
+# ── first launch: which folders hold the projects ─────────────────────────────────────
+
+MAC_FOLDERS = {"Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"}
+
+
+def tilde(path):
+    path, home = str(path), str(HOME)
+    return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
+
+
+def set_key(text, section, key, value):
+    """The config text with key = value in [section]; comments and everything else stay."""
+    line, lines = f"{key} = {value}", text.splitlines()
+    start = next((i for i, s in enumerate(lines) if s.strip() == f"[{section}]"), None)
+    if start is None:
+        return text.rstrip("\n") + ("\n\n" if text.strip() else "") + f"[{section}]\n{line}\n"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    at = next((i for i in range(start + 1, end) if re.match(rf"\s*{re.escape(key)}\s*=", lines[i])), None)
+    if at is None:
+        lines.insert(start + 1, line)
+    else:
+        lines[at] = line
+    return "\n".join(lines) + "\n"
+
+
+class Setup:
+    """The folders in ~, each unfolding to its subfolders: every ticked one becomes a category.
+    Starts ticked on what the config shows now; roots it can't list (deeper, outside ~) stay as extra rows."""
+    def __init__(self, cfg):
+        self.current = set(root_folders(cfg))
+        self.items = [self.item(d, 0) for d in self.folders(HOME) if d.name not in MAC_FOLDERS]
+        for item in self.items:
+            if any(os.path.dirname(p) == str(item["path"]) for p in self.current):
+                self.fold(item, True)
+        shown = {str(i["path"]) for i in self.visible()}
+        self.items += [dict(self.item(Path(p), 0), label=tilde(p), kids=[]) for p in sorted(self.current - shown)]
+        self.items.insert(0, dict(self.item(HOME, 0), lang=True, kids=[], on=False))  # the language row, never ticked
+        self.pick = 0
+
+    def item(self, path, depth, parent=None):
+        return {"path": path, "label": path.name, "depth": depth, "on": str(path) in self.current,
+                "kids": None, "open": False, "parent": parent}
+
+    @staticmethod
+    def folders(d):
+        try:
+            return sorted((c for c in d.iterdir() if c.is_dir() and not c.name.startswith(".")),
+                          key=lambda c: c.name.lower())
+        except OSError:
+            return []
+
+    def visible(self):
+        for item in self.items:
+            yield item
+            if item["open"]:
+                yield from item["kids"]
+
+    def fold(self, item, open_):
+        if item["depth"] == 0:
+            if item["kids"] is None:  # read only when unfolded: ~ can hold big folders
+                item["kids"] = [self.item(c, 1, item) for c in self.folders(item["path"])]
+            item["open"] = open_ and bool(item["kids"])
+
+    def roots(self):
+        out = []
+        for item in self.items:
+            out += [item["path"]] if item["on"] else []
+            out += [k["path"] for k in item["kids"] or [] if k["on"]]
+        return [tilde(p) for p in out]
 
 
 def fuzzy(text, query):
@@ -378,6 +515,12 @@ class App:
         timeout = cfg.getfloat("lobby", "timeout")
         self.timeout = timeout if timeout > 0 and self.top and self.top[0].kind == "util" else 0
         self.deadline = time.monotonic() + self.timeout if self.timeout else None
+        # first launch (no config yet) or `lobby --setup`: pick the project folders before the tree
+        self.setup = Setup(cfg) if "--setup" in sys.argv or not CONFIG_PATH.exists() else None
+        if self.setup and self.setup.items:
+            self.deadline = None
+        else:
+            self.setup = None
         self.message = ""
         self.cur, self.scroll = 0, 0  # starts on the first launcher
         self.list = rows(self.top, "")
@@ -447,7 +590,9 @@ class App:
 
         panel = w >= 88
         lw = min(54, w // 2) if panel else min(w - 1, 64)
-        if self.wizard:
+        if self.setup:
+            self.draw_setup(lw, bottom)
+        elif self.wizard:
             self.draw_wizard(lw, bottom)
         else:
             view = max(1, bottom - self.list_y)
@@ -470,7 +615,9 @@ class App:
             node = self.list[self.cur][0] if self.list else None
             if self.wizard:
                 node = next(n for n in self.top if n.kind == "new")
-            if node:
+            if self.setup:
+                self.draw_setup_help(self.list_y, lw + 6, w - lw - 9, bottom)
+            elif node:
                 self.draw_details(self.list_y, lw + 6, w - lw - 9, bottom - self.list_y, node)
 
         if not compact:
@@ -481,7 +628,9 @@ class App:
     def draw_title(self, w):
         now = time.localtime()
         hhmm = time.strftime("%H:%M")
-        clock = f"{DAYS[now.tm_wday]} {MONTHS[now.tm_mon - 1]} {now.tm_mday} · {hhmm}  "
+        day, month = DAYS[LANG][now.tm_wday], MONTHS[LANG][now.tm_mon - 1]
+        date = f"{day} {now.tm_mday} {month}" if LANG == "it" else f"{day} {month} {now.tm_mday}"
+        clock = f"{date} · {hhmm}  "
         left = len(f"  ◆ lobby {__version__}")
         if w < len(clock) + left + 2:
             clock = f"{hhmm}  " if w >= left + 9 else ""
@@ -502,14 +651,14 @@ class App:
             if self.searching:
                 self.put(y, x, "▏", self.color(ACCENT))
             hits = sum(1 for n, _ in self.list if n and n.kind in ("project", "util") and fuzzy(n.name, self.query))
-            label = f"{hits} match" + ("" if hits == 1 else "es")
+            label = T("{n} match" if hits == 1 else "{n} matches", n=hits)
             if w - len(label) - 3 >= x + 3:
                 self.put(y, w - len(label) - 3, label, self.color(DIM))
         elif self.deadline:
             left = max(0.0, self.deadline - time.monotonic())
-            text = f"{self.top[0].name} in {left:.0f}s · any key to stay"
+            text = T("{name} in {left}s · any key to stay", name=self.top[0].name, left=f"{left:.0f}")
             if w - len(text) < 16:
-                text = f"{self.top[0].name} in {left:.0f}s"
+                text = T("{name} in {left}s", name=self.top[0].name, left=f"{left:.0f}")
             span = max(4, w - len(text) - 8)
             full = int(span * left / self.timeout)
             x = self.put(y, 3, "━" * full, self.color(ACCENT))
@@ -520,7 +669,7 @@ class App:
 
     def draw_footer(self, y, w):
         """Key hints; on narrow screens the gaps shrink, then the labels go."""
-        keys = self.footer_keys()
+        keys = [(k, T(label)) for k, label in self.footer_keys()]
         msg = self.message
         attr_msg = self.color(RED if self.wizard else GREEN)
         for gap, labels in ((3, True), (2, True), (1, False)):
@@ -540,6 +689,8 @@ class App:
             self.put(y, w - len(msg) - 2, msg, attr_msg)
 
     def footer_keys(self):
+        if self.setup:
+            return [("↑↓", "move"), ("space", "tick"), ("←→", "fold"), ("⏎", "save"), ("a", "ask claude"), ("esc", "later")]
         if self.wizard:
             if self.wizard["step"] == "where":
                 return [("↑↓", "move"), ("⏎", "next"), ("esc", "cancel")]
@@ -570,7 +721,7 @@ class App:
             self.put(y, x + 2, str(count_projects(n)), c(DIM))
             return
         if n.kind == "new":
-            self.put(y, x, "+  NEW PROJECT", c(ACCENT, True))
+            self.put(y, x, "+  " + T("NEW PROJECT"), c(ACCENT, True))
             return
         if n.kind == "util":
             icon = "❯" if not n.cmd else "✻" if "claude" in n.cmd else "◆"
@@ -599,12 +750,111 @@ class App:
         for text, role in marks:
             xm = self.put(y, xm, text, c(role, role == RED)) + 1
 
+    def draw_setup(self, lw, bottom):
+        st = self.setup
+        self.put(self.list_y, 3, T("SETUP"), self.color(ACCENT, bold=True))
+        self.put(self.list_y + 1, 3, T("tick the folders that hold your projects,"), self.color(DIM), width=lw - 4)
+        self.put(self.list_y + 2, 3, T("or press a and Claude Code does it"), self.color(DIM), width=lw - 4)
+        # two blocks, each under its own heading: the language row stays put, the folders scroll
+        items = list(st.visible())
+        y = self.list_y + 4
+        self.put(y, 3, T("LANGUAGE"), self.color(ACCENT, bold=True))
+        self.draw_setup_row(y + 1, lw, items[0], st.pick == 0)
+        self.put(y + 3, 3, T("FOLDERS"), self.color(ACCENT, bold=True))
+        top, folders, pick = y + 4, items[1:], st.pick - 1
+        view = max(1, bottom - top)
+        start = max(0, min(pick - view // 2, len(folders) - view))
+        for i, item in enumerate(folders[start:start + view]):
+            self.draw_setup_row(top + i, lw, item, start + i == pick)
+        if start > 0:
+            self.put(top, lw, "▲", self.color(DIM))
+        if start + view < len(folders):
+            self.put(bottom - 1, lw, "▼", self.color(DIM))
+
+    def draw_setup_row(self, y, lw, item, sel):
+        if sel:
+            self.put(y, 1, " " * lw, self.color(TEXT, True))
+            self.put(y, 1, "›", self.color(TEXT, True, bold=True))
+        if item.get("lang"):  # space or ←→ switch it, like any other row
+            self.put(y, 3, f"‹ {LANGUAGES[LANG]} ›", self.color(TEXT, sel, bold=True))
+            return
+        arrow = "  " if item["depth"] or item["kids"] == [] else "▾ " if item["open"] else "▸ "
+        box = "[x]" if item["on"] else "[ ]"
+        role = ACCENT if item["on"] else TEXT
+        self.put(y, 3 + 4 * item["depth"], f"{arrow}{box} {item['label']}", self.color(role, sel, bold=item["on"]),
+                 width=lw - 4 - 4 * item["depth"])
+
+    def draw_setup_help(self, y, x, w, bottom):
+        text = [T("Every folder you tick becomes a category in the tree, named after the folder; "
+                  "the folders inside it are its projects."), "",
+                T("Tick ~/Projects for one category, or the folders inside it for one category each."), "",
+                T("Or press a: Claude Code starts in this tab, looks at your folders{arturo}, proposes a config "
+                  "and writes it once you agree.", arturo=T(" and your Arturo projects") if self.arturo.bin else ""), "",
+                T("Saved in {path}. Run lobby --setup to change it later.", path=tilde(CONFIG_PATH))]
+        for para in text:
+            for line in textwrap.wrap(para, max(10, w)) or [""]:
+                if y >= bottom:
+                    return
+                self.put(y, x, line, self.color(DIM))
+                y += 1
+
+    def setup_key(self, k):
+        global LANG
+        st = self.setup
+        items = list(st.visible())
+        item = items[st.pick]
+        if k in (curses.KEY_UP, 16):
+            st.pick = (st.pick - 1) % len(items)
+        elif k in (curses.KEY_DOWN, 14):
+            st.pick = (st.pick + 1) % len(items)
+        elif item.get("lang") and k in (ord(" "), curses.KEY_LEFT, curses.KEY_RIGHT):
+            names = list(LANGUAGES)
+            LANG = names[(names.index(LANG) + (-1 if k == curses.KEY_LEFT else 1)) % len(names)]
+        elif k == ord(" "):
+            item["on"] = not item["on"]
+        elif k == curses.KEY_RIGHT:
+            st.fold(item, True)
+        elif k == curses.KEY_LEFT:
+            if item["parent"]:
+                st.pick = items.index(item["parent"])
+            else:
+                st.fold(item, False)
+        elif k in (10, 13, curses.KEY_ENTER):
+            old = CONFIG_PATH.read_text() if CONFIG_PATH.exists() else "# lobby: your settings. Defaults: lobby --print-config\n"
+            CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+            text = set_key(old, "projects", "roots", ", ".join(st.roots()))
+            CONFIG_PATH.write_text(set_key(text, "lobby", "language", LANG))
+            self.setup, self.cur = None, 0
+            self.cfg = load_config()
+            self.top = build_tree(self.cfg, self.arturo)  # launcher texts in the language just chosen
+            self.message = T("saved in {path}", path=tilde(CONFIG_PATH))
+        elif k == ord("a"):
+            self.choice = (str(HOME), "claude " + shlex.quote(self.setup_prompt()))
+        elif k == 27:  # later: no config written, so the next lobby asks again
+            self.setup = None
+
+    def setup_prompt(self):
+        """The first message of the Claude Code session that sets lobby up in the tab's place."""
+        me = os.path.abspath(sys.argv[0])
+        prompt = (f"Set up lobby, the launcher that opens in every new terminal tab (github.com/{REPO}). "
+                  f"Its config file is {tilde(CONFIG_PATH)}; `{me} --print-config` prints every key with its default. "
+                  "Find where my projects live: look at the folders in ~, skip Library and the macOS folders, "
+                  "and ask before reading Documents, Desktop or Downloads. ")
+        if self.arturo.bin:
+            prompt += (f"Arturo is installed: `{self.arturo.bin} progetti --json` lists my projects with their "
+                       "folder (\"dove\"): use it to choose the roots. ")
+        return prompt + ("Each folder in roots becomes a category named after the folder; its subfolders are projects, "
+                         "and subfolders starting with group_prefix are groups. Propose the roots, and launchers if you "
+                         "see tools I would want, then write the file only after I agree, keeping what is already there. "
+                         f"Finish with `{me} --check` and show me the tree."
+                         + (" Talk to me in Italian." if LANG == "it" else ""))
+
     def draw_wizard(self, lw, bottom):
         """New project form. Lines are [x, label, text, attr, bar]; None is a blank line.
         On short screens blanks go first, then the header, then targets scroll around the pick."""
         wz = self.wizard
         where = wz["step"] == "where"
-        head = [[3, "", "+  NEW PROJECT", self.color(ACCENT, bold=True), False], None]
+        head = [[3, "", "+  " + T("NEW PROJECT"), self.color(ACCENT, bold=True), False], None]
         if where:
             targets = [[12, "", "   " * depth + (label if depth else label.upper()),
                         self.color(ACCENT if i == wz["pick"] else TEXT, i == wz["pick"], bold=i == wz["pick"] or not depth),
@@ -635,7 +885,7 @@ class App:
                 if bar:
                     self.put(y, 10, " " * (lw - 10), self.color(TEXT, True))
                 if label:
-                    self.put(y, 3, label, self.color(DIM))
+                    self.put(y, 3, T(label), self.color(DIM))
                 self.put(y, x, text, attr, width=lw - x - 1)
             y += 1
 
@@ -645,7 +895,7 @@ class App:
         def field(label, value, attr=0):
             nonlocal y
             if value and y < end:
-                self.put(y, x, label, self.color(DIM))
+                self.put(y, x, T(label), self.color(DIM))
                 self.put(y, x + 10, value, attr, width=w - 10)
                 y += 1
 
@@ -654,37 +904,39 @@ class App:
             if not text or y >= end - 2:
                 return
             y += 1
-            self.put(y, x, label, self.color(DIM) | curses.A_UNDERLINE)
+            self.put(y, x, T(label), self.color(DIM) | curses.A_UNDERLINE)
             y += 1
             for line in textwrap.wrap(text, w)[:max(0, end - y)]:
                 self.put(y, x, line, attr)
                 y += 1
 
-        title = (n.project or {}).get("titolo") or ("new project" if n.kind == "new" else n.name)
+        title = (n.project or {}).get("titolo") or (T("new project") if n.kind == "new" else n.name)
         self.put(y, x, title, self.color(ACCENT, bold=True), width=w)
         y += 1
         self.put(y, x, n.folder.replace(str(HOME), "~") if n.folder else "", self.color(DIM), width=w)
         y += 1
         if n.kind != "project":
-            block("about", n.about or f"{count_projects(n)} projects · ←→ to fold")
+            block("about", n.about or T("{n} projects · ←→ to fold", n=count_projects(n)))
             return
         p = n.project
         y += 1
         if p:
             field("arturo", f"/inizio {p['slug']}", self.color(GREEN))
-            field("state", p.get("stato") or "no handoff yet")
+            field("state", p.get("stato") or T("no handoff yet"))
             field("last", short_date(p.get("data")))
             t = self.arturo.todos.get(p["slug"])
             if t:
-                parts = [f"{t[0]} open"] + ([f"{t[1]} overdue"] if t[1] else []) + ([f"{t[2]} on hold"] if t[2] else [])
+                parts = [T("{n} open", n=t[0])] + ([T("{n} overdue", n=t[1])] if t[1] else []) + \
+                    ([T("{n} on hold", n=t[2])] if t[2] else [])
                 field("todos", " · ".join(parts), self.color(RED) if t[1] else 0)
         elif self.arturo.bin:
-            field("arturo", "not an Arturo project", self.color(DIM))
+            field("arturo", T("not an Arturo project"), self.color(DIM))
         g = git(n.folder) if n.folder != str(HOME) else None
         if g:
-            field("git", f"⎇ {g[0]} · " + (f"{g[1]} changed" if g[1] else "clean"), self.color(YELLOW if g[1] else GREEN))
+            field("git", f"⎇ {g[0]} · " + (T("{n} changed", n=g[1]) if g[1] else T("clean")),
+                  self.color(YELLOW if g[1] else GREEN))
         for s in self.sessions_in(n):
-            state = {"busy": "working", "idle": "idle"}.get(s.get("status"), s.get("status", ""))
+            state = {"busy": T("working"), "idle": T("idle")}.get(s.get("status"), s.get("status", ""))
             field("session", f"● {s.get('name') or s.get('sessionId', '')[:8]} · {state}",
                   self.color(YELLOW if s.get("status") == "busy" else GREEN))
         if p:
@@ -744,11 +996,11 @@ class App:
         elif k in (10, 13, curses.KEY_ENTER):
             name = self.clean_name(wz["name"])
             if not name or "/" in name or name.startswith("."):
-                self.message = "type a valid folder name"
+                self.message = T("type a valid folder name")
                 return
             folder = Path(wz["targets"][wz["pick"]][1]) / name
             if folder.exists():
-                self.message = "already exists"
+                self.message = T("already exists")
                 return
             folder.mkdir()
             self.choice = (str(folder), self.cfg.get("projects", "open"))
@@ -763,7 +1015,7 @@ class App:
             subprocess.run(["tmux", "select-pane", "-t", target[1]], capture_output=True)
             self.choice = ("close", None)
         else:
-            self.message = "session is outside tmux"
+            self.message = T("session is outside tmux")
 
     def on_key(self, k):
         if k == -1:
@@ -772,6 +1024,9 @@ class App:
         self.message = ""
         if self.wizard:
             self.wizard_key(k)
+            return
+        if self.setup:
+            self.setup_key(k)
             return
         n = self.list[self.cur][0] if self.list else None
         if k == curses.KEY_MOUSE:
@@ -832,7 +1087,7 @@ class App:
                 self.jump(n)
             elif k == ord("o"):
                 subprocess.run([REVEAL, n.folder], capture_output=True)
-                self.message = "folder revealed"
+                self.message = T("folder revealed")
 
     def on_mouse(self):
         try:
@@ -872,6 +1127,7 @@ def main(scr, cfg):
 
 def check():
     cfg = load_config()
+    set_language(cfg)
     arturo = Arturo(cfg.get("arturo", "enabled"))
     top = build_tree(cfg, arturo)
     for n, branch in rows(top, ""):
@@ -881,6 +1137,14 @@ def check():
     assert not root_folders(cfg) or top[len(launchers)].kind == "new"
     assert all(not g.open for s in top for g in s.children if g.kind == "group"), "groups start folded"
     assert fuzzy("my_project", "mpj") and not fuzzy("abc", "az")
+    assert set_key("# mine\n[projects]\nroots = ~/a\nopen = x\n", "projects", "roots", "~/b, ~/c") == \
+        "# mine\n[projects]\nroots = ~/b, ~/c\nopen = x\n"
+    assert set_key("[lobby]\ntimeout = 0\n", "projects", "roots", "~/b") == "[lobby]\ntimeout = 0\n\n[projects]\nroots = ~/b\n"
+    assert set_key("[projects]\nopen = x\n", "projects", "roots", "~/b") == "[projects]\nroots = ~/b\nopen = x\n"
+    assert set_key("[projects]\nroots = ~/a\n[lobby]\nlanguage = en\n", "lobby", "language", "it") == \
+        "[projects]\nroots = ~/a\n[lobby]\nlanguage = it\n", "a key is changed only in its own section"
+    assert all(re.findall(r"{\w+}", en) == re.findall(r"{\w+}", it) for en, it in IT.items()), "same {names}"
+    assert tilde(HOME / "x") == "~/x" and tilde("/opt/x") == "/opt/x"
     listed = rows(top, "")
     assert listed[0][0] and listed[-1][0], "spacers only between rows"
     assert all(a[0] or b[0] for a, b in zip(listed, listed[1:])), "no double spacers"
@@ -907,6 +1171,7 @@ if __name__ == "__main__":
     choice = (None, None)
     try:
         cfg = load_config()
+        set_language(cfg)
         if sys.stdin.isatty():
             os.environ.setdefault("ESCDELAY", "25")
             set_title("lobby")

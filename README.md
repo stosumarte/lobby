@@ -84,6 +84,14 @@ Any key stops the countdown.
 
 ## Config
 
+The first time lobby opens, with no config yet, it asks which folders hold your projects.
+Its first row picks the language, English or Italian: only the labels change, the keys stay the same.
+Every folder you tick becomes a category in the tree, named after the folder: tick `~/Projects`
+for one category, or the folders inside it for one category each. Or press `a`: Claude Code starts
+in the tab, looks at your folders (and your projects, when the Arturo plugin is installed), proposes a
+config and writes it once you agree. `esc` asks again next time;
+`lobby --setup` opens the same screen whenever you want to change it.
+
 Optional: `~/.config/lobby/config.ini`. Every key has a default; `lobby --print-config` prints them all.
 
 ```ini
@@ -94,6 +102,8 @@ timeout = 5
 accent = 209
 # once a day, ask GitHub for the newest release and show it in the title bar
 check_updates = yes
+# what you read: en, it, or auto (from $LANG); keys are the same in every language
+language = auto
 
 [projects]
 # folders shown as sections, comma separated, ~ and globs allowed
