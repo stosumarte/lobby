@@ -14,7 +14,8 @@ subfolders starting with the group prefix ("_") are groups of projects.
 Enter on a project opens claude inside it. When the Arturo plugin is installed,
 its projects, todos and handoffs show up too.
 
-Keys: arrows move, left/right fold, enter launches, / searches, esc = first launcher.
+Keys: arrows move, left/right fold, enter launches, / searches, esc = first launcher,
+u updates lobby when the title bar shows a new version.
 On projects: s shell, r resume, g jump to an open session, o reveal the folder.
 Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
 Dry run without a terminal: lobby --check · version: lobby --version
@@ -147,8 +148,22 @@ class Updates:
     def notice(self):
         if not self.latest or version_key(self.latest) <= version_key(__version__):
             return ""
-        how = "brew upgrade lobby" if "/Cellar/" in os.path.realpath(__file__) else f"github.com/{REPO}"
-        return f"{self.latest} available · {how}"
+        return f"{self.latest} available · u to update"
+
+    @staticmethod
+    def command():
+        """Shell command that updates this copy the way it was installed, then reopens lobby."""
+        path = os.path.realpath(__file__)
+        folder = os.path.dirname(path)
+        if "/Cellar/" in path:
+            cmd = "brew upgrade lobby"  # Homebrew owns the file: never overwrite it
+        elif os.path.isdir(os.path.join(folder, ".git")):
+            cmd = f"git -C {shlex.quote(folder)} pull --ff-only"
+        else:  # the README's curl install: swap the file in one move
+            new = shlex.quote(path + ".new")
+            cmd = (f"curl -fsSL https://github.com/{REPO}/releases/latest/download/lobby -o {new}"
+                   f" && chmod +x {new} && mv {new} {shlex.quote(path)}")
+        return f"{cmd} && exec {shlex.quote(os.path.abspath(sys.argv[0]))}"
 
 
 def find_arturo():
@@ -230,12 +245,6 @@ class Node:
             c.parent = self
 
 
-def collapse(d):
-    # a folder holding just one folder opens on that one (websites/site_v3)
-    kids = [c for c in d.iterdir() if not c.name.startswith(".")]
-    return kids[0] if len(kids) == 1 and kids[0].is_dir() else d
-
-
 def subfolders(d, prefix):
     return sorted((c for c in d.iterdir() if c.is_dir() and not c.name.startswith(".")),
                   key=lambda c: (bool(prefix) and c.name.startswith(prefix), c.name.lower()))
@@ -256,15 +265,11 @@ def build_tree(cfg, arturo):
     by_slug = {p["slug"]: p for p in arturo.projects}
     used = set()
 
-    def known(d):
-        return by_path.get(str(d)) or by_slug.get(re.sub(r"[_.\s]", "-", d.name.lower()))
-
     def project(d, base):
-        c = collapse(d)
-        p = known(c) or known(d)  # es4100/kicad is the es4100 project, not "kicad"
+        p = by_path.get(str(d)) or by_slug.get(re.sub(r"[_.\s]", "-", d.name.lower()))
         if p:
             used.add(p["slug"])
-        return Node(str(c.relative_to(base)), "project", str(c), p)
+        return Node(str(d.relative_to(base)), "project", str(d), p)
 
     top = []
     for label, cmd in cfg.items("launchers"):
@@ -816,6 +821,8 @@ class App:
             self.searching = True
         elif k == ord("q"):
             self.choice = self.default_choice()
+        elif k == ord("u") and self.updates.notice():
+            self.choice = (None, self.updates.command())
         elif n and n.kind == "project":
             if k == ord("s"):
                 self.activate(n, "shell")

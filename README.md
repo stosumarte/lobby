@@ -69,6 +69,7 @@ To update, run the `curl` line again. `lobby --version` tells which one you have
 | `o` | reveal the folder in Finder |
 | `/` | search; `esc` clears it |
 | `esc` `q` | start the first launcher (your shell) |
+| `u` | update lobby, when the title bar shows a new version: `brew upgrade`, `git pull` or a fresh download, depending on how it was installed |
 
 Any key stops the countdown.
 
@@ -104,7 +105,6 @@ btop = btop
 
 How the tree is read: every folder in `roots` is a section, and each of its subfolders is a project.
 A subfolder whose name starts with `_` is a group, and the folders inside it are projects.
-A folder that holds just one folder opens on that one.
 
 `lobby --check` prints the tree it would show and runs its self-checks, without a terminal.
 
