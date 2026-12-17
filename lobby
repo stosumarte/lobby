@@ -14,11 +14,13 @@ its projects, todos and handoffs show up too.
 Keys: arrows move, left/right fold, enter launches, / searches, esc = first launcher.
 On projects: s shell, r resume, g jump to an open session, o reveal the folder.
 Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
-Dry run without a terminal: lobby --check
+Dry run without a terminal: lobby --check · version: lobby --version
 Python 3 standard library only (tested on 3.9). Any error falls back to the shell.
 """
 import configparser, curses, glob, json, os, re, shlex, shutil, subprocess, sys, textwrap, time
 from pathlib import Path
+
+__version__ = "0.1.0"  # bump it and push to main: CI checks the script and publishes the release
 
 HOME = Path.home()
 SHELL = os.environ.get("SHELL", "/bin/sh")
@@ -799,7 +801,7 @@ def check():
         print(f"{branch}{n.name}  [{n.kind}]  {n.folder or ''}" if n else "")
     launchers = [label for label, _ in cfg.items("launchers")]
     assert [n.name for n in top[:len(launchers)]] == launchers
-    assert top[len(launchers)].kind == "new"
+    assert not root_folders(cfg) or top[len(launchers)].kind == "new"
     assert all(not g.open for s in top for g in s.children if g.kind == "group"), "groups start folded"
     assert fuzzy("my_project", "mpj") and not fuzzy("abc", "az")
     listed = rows(top, "")
@@ -816,6 +818,9 @@ def check():
 
 
 if __name__ == "__main__":
+    if "--version" in sys.argv:
+        print(__version__)
+        sys.exit()
     if "--check" in sys.argv:
         check()
         sys.exit()

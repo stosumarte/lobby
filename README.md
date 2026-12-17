@@ -18,7 +18,7 @@ Or pick a project and land in its folder with [Claude Code](https://claude.com/c
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSL https://raw.githubusercontent.com/stosumarte/lobby/main/lobby -o ~/.local/bin/lobby
+curl -fsSL https://github.com/stosumarte/lobby/releases/latest/download/lobby -o ~/.local/bin/lobby
 chmod +x ~/.local/bin/lobby
 ```
 
@@ -34,6 +34,9 @@ integration (`tmux -CC`) every new tab is a tmux window, so it opens on lobby to
 
 Needs Python 3: on macOS `/usr/bin/python3` comes with the Command Line Tools (`xcode-select --install`).
 Built and used on macOS; Linux should work but is untested.
+
+To update, run the `curl` line again. `lobby --version` tells which one you have;
+[releases](https://github.com/stosumarte/lobby/releases) lists what changed.
 
 ## Keys
 
@@ -90,6 +93,11 @@ A folder that holds just one folder opens on that one.
 If the Arturo plugin for Claude Code is installed, lobby also shows each project's last handoff,
 open and overdue todos and where it stands, and opens known projects with `/inizio <project>`.
 Turn it off with `enabled = off` in an `[arturo]` section.
+
+## Releasing
+
+Bump `__version__` at the top of `lobby` and push to main. CI runs `lobby --check` and publishes
+the release, with the commits since the last one as notes. Pushes that keep the version publish nothing.
 
 ## License
 

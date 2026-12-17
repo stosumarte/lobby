@@ -1,0 +1,38 @@
+name: release
+
+# Publishes a GitHub release when __version__ in `lobby` changes on main.
+# Release notes are the commit subjects since the previous release.
+on:
+  push:
+    branches: [main]
+    paths: [lobby]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check
+        run: |
+          mkdir -p ~/Projects/work/demo ~/Projects/own/_group/inner
+          python3 lobby --check
+
+      - name: Release when the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 lobby --version)
+          tag="v$version"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already released"
+            exit 0
+          fi
+          previous=$(git describe --tags --abbrev=0 2> /dev/null || true)
+          git log --no-merges --pretty='- %s' ${previous:+$previous..}HEAD > notes.md
+          gh release create "$tag" lobby --target "$GITHUB_SHA" --title "lobby $version" --notes-file notes.md
