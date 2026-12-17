@@ -24,6 +24,7 @@ jobs:
           python3 lobby --check
 
       - name: Release when the version is new
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,3 +37,23 @@ jobs:
           previous=$(git describe --tags --abbrev=0 2> /dev/null || true)
           git log --no-merges --pretty='- %s' ${previous:+$previous..}HEAD > notes.md
           gh release create "$tag" lobby --target "$GITHUB_SHA" --title "lobby $version" --notes-file notes.md
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # TAP_TOKEN: fine-grained token with Contents read/write on stosumarte/homebrew-tap.
+      # If this step fails, the tap's daily "brew bump" workflow opens a pull request instead.
+      - name: Point the Homebrew formula at the new release
+        if: steps.release.outputs.version
+        env:
+          TAP_TOKEN: ${{ secrets.TAP_TOKEN }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -o pipefail  # a failed download must not become the checksum of nothing
+          url="https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/v$VERSION.tar.gz"
+          sha=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
+          git clone "https://x-access-token:$TAP_TOKEN@github.com/stosumarte/homebrew-tap.git" tap
+          perl -pi -e "s|^  url \".*\"|  url \"$url\"|; s|^  sha256 \".*\"|  sha256 \"$sha\"|" tap/Formula/lobby.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "lobby $VERSION"
+          git push
