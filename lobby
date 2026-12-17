@@ -4,9 +4,9 @@
 """lobby: the room every new terminal tab opens in.
 
 Every new tab opens on it in one of two ways (README has the details):
-    [[ -z $LOBBY && $- == *i* && -t 0 ]] && exec ~/.local/bin/lobby    # top of ~/.zshrc
-    set -g default-command ~/.local/bin/lobby                         # or in ~/.tmux.conf
-It works the same when run by hand.
+    [[ -z $LOBBY && $- == *i* && -t 0 ]] && exec ~/.local/bin/lobby --auto    # top of ~/.zshrc
+    set -g default-command "~/.local/bin/lobby --auto"                      # or in ~/.tmux.conf
+It works the same when run by hand. --auto marks a new tab: with autostart = no it opens the plain shell.
 
 Top: launchers from the config; the first one starts by itself after a timeout.
 Then NEW PROJECT, then the project folders as a tree: one section per root folder,
@@ -15,7 +15,7 @@ Enter on a project opens claude inside it. When the Arturo plugin is installed,
 its projects, todos and handoffs show up too.
 
 Keys: arrows move, left/right fold, enter launches, / searches, esc = first launcher,
-u updates lobby when the title bar shows a new version.
+u updates lobby when the title bar shows a new version, c opens the setup screen.
 On projects: s shell, r resume, g jump to an open session, o reveal the folder.
 Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
 First launch, with no config yet: a setup screen asks which folders hold your projects,
@@ -46,7 +46,7 @@ IT = {  # English text -> Italian; {names} must match
     "move": "muovi", "tick": "spunta", "fold": "piega", "save": "salva", "ask claude": "chiedi a claude",
     "later": "dopo", "next": "avanti", "cancel": "annulla", "create": "crea", "back": "indietro",
     "open": "apri", "clear": "cancella", "toggle": "apri/chiudi", "resume": "riprendi", "reveal": "mostra",
-    "jump": "vai", "start": "avvia", "search": "cerca", "LANGUAGE": "LINGUA", "FOLDERS": "CARTELLE",
+    "jump": "vai", "start": "avvia", "search": "cerca", "LANGUAGE": "LINGUA", "FOLDERS": "CARTELLE", "setup": "impostazioni",
     "NEW PROJECT": "NUOVO PROGETTO", "new project": "nuovo progetto", "SETUP": "IMPOSTAZIONI",
     "where": "dove", "name": "nome", "about": "info", "progress": "a che punto",
     "state": "stato", "last": "ultimo", "todos": "todo", "session": "sessione",
@@ -72,7 +72,8 @@ IT = {  # English text -> Italian; {names} must match
         "Oppure premi a: in questa scheda parte Claude Code, guarda le tue cartelle{arturo}, propone una "
         "configurazione e la scrive quando sei d'accordo.",
     " and your Arturo projects": " e i tuoi progetti di Arturo",
-    "Saved in {path}. Run lobby --setup to change it later.": "Si salva in {path}. Per cambiarla dopo: lobby --setup.",
+    "Saved in {path}. To change it later, press c in lobby.":
+        "Si salva in {path}. Per cambiarla dopo, premi c in lobby.",
     "saved in {path}": "salvato in {path}",
     "{n} projects · ←→ to fold": "{n} progetti · ←→ per aprire e chiudere",
     "no handoff yet": "ancora nessun handoff", "not an Arturo project": "non è un progetto di Arturo",
@@ -101,6 +102,9 @@ DEFAULT_CONFIG = """\
 # lobby config. Every key is optional: missing keys keep these defaults.
 
 [lobby]
+# open by itself in new tabs (the line that hooks lobby in runs `lobby --auto`);
+# no = new tabs get the plain shell, and typing lobby still opens it
+autostart = yes
 # seconds before the first launcher starts by itself; 0 waits forever
 timeout = 5
 # xterm-256 colour of the title bar and the highlight
@@ -370,7 +374,7 @@ def build_tree(cfg, arturo):
 
 # ── first launch: which folders hold the projects ─────────────────────────────────────
 
-MAC_FOLDERS = {"Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public"}
+SKIPPED_FOLDERS = {"Applications", "Library"}  # Desktop, Documents and the rest can hold projects too
 
 
 def tilde(path):
@@ -398,10 +402,8 @@ class Setup:
     Starts ticked on what the config shows now; roots it can't list (deeper, outside ~) stay as extra rows."""
     def __init__(self, cfg):
         self.current = set(root_folders(cfg))
-        self.items = [self.item(d, 0) for d in self.folders(HOME) if d.name not in MAC_FOLDERS]
-        for item in self.items:
-            if any(os.path.dirname(p) == str(item["path"]) for p in self.current):
-                self.fold(item, True)
+        self.items = [self.item(d, 0) for d in self.folders(HOME) if d.name not in SKIPPED_FOLDERS]
+        self.reveal(self.items)
         shown = {str(i["path"]) for i in self.visible()}
         self.items += [dict(self.item(Path(p), 0), label=tilde(p), kids=[]) for p in sorted(self.current - shown)]
         self.items.insert(0, dict(self.item(HOME, 0), lang=True, kids=[], on=False))  # the language row, never ticked
@@ -419,24 +421,30 @@ class Setup:
         except OSError:
             return []
 
-    def visible(self):
-        for item in self.items:
+    def reveal(self, items):
+        """Unfold the folders on the way to a root the config has now, however deep."""
+        for item in items:
+            if any(p.startswith(str(item["path"]) + os.sep) for p in self.current):
+                self.fold(item, True)
+                self.reveal(item["kids"])
+
+    def visible(self, items=None):
+        for item in self.items if items is None else items:
             yield item
             if item["open"]:
-                yield from item["kids"]
+                yield from self.visible(item["kids"])
 
     def fold(self, item, open_):
-        if item["depth"] == 0:
-            if item["kids"] is None:  # read only when unfolded: ~ can hold big folders
-                item["kids"] = [self.item(c, 1, item) for c in self.folders(item["path"])]
-            item["open"] = open_ and bool(item["kids"])
+        if item["kids"] is None:  # read only when unfolded: ~ can hold big folders, Desktop asks for permission
+            item["kids"] = [self.item(c, item["depth"] + 1, item) for c in self.folders(item["path"])]
+        item["open"] = open_ and bool(item["kids"])
 
-    def roots(self):
+    def roots(self, items=None):
         out = []
-        for item in self.items:
-            out += [item["path"]] if item["on"] else []
-            out += [k["path"] for k in item["kids"] or [] if k["on"]]
-        return [tilde(p) for p in out]
+        for item in self.items if items is None else items:
+            out += [tilde(item["path"])] if item["on"] else []
+            out += self.roots(item["kids"] or [])
+        return out
 
 
 def fuzzy(text, query):
@@ -707,7 +715,7 @@ class App:
                 keys.append(("g", "jump"))
         elif n:
             keys.append(("⏎", "start"))
-        return keys + [("/", "search"), ("esc", self.top[0].name if self.top else "shell")]
+        return keys + [("/", "search"), ("c", "setup"), ("esc", self.top[0].name if self.top else "shell")]
 
     def draw_row(self, y, lw, n, branch, sel):
         c = lambda role, bold=False: self.color(role, sel, bold)
@@ -778,7 +786,7 @@ class App:
         if item.get("lang"):  # space or ←→ switch it, like any other row
             self.put(y, 3, f"‹ {LANGUAGES[LANG]} ›", self.color(TEXT, sel, bold=True))
             return
-        arrow = "  " if item["depth"] or item["kids"] == [] else "▾ " if item["open"] else "▸ "
+        arrow = "  " if item["kids"] == [] else "▾ " if item["open"] else "▸ "
         box = "[x]" if item["on"] else "[ ]"
         role = ACCENT if item["on"] else TEXT
         self.put(y, 3 + 4 * item["depth"], f"{arrow}{box} {item['label']}", self.color(role, sel, bold=item["on"]),
@@ -790,7 +798,7 @@ class App:
                 T("Tick ~/Projects for one category, or the folders inside it for one category each."), "",
                 T("Or press a: Claude Code starts in this tab, looks at your folders{arturo}, proposes a config "
                   "and writes it once you agree.", arturo=T(" and your Arturo projects") if self.arturo.bin else ""), "",
-                T("Saved in {path}. Run lobby --setup to change it later.", path=tilde(CONFIG_PATH))]
+                T("Saved in {path}. To change it later, press c in lobby.", path=tilde(CONFIG_PATH))]
         for para in text:
             for line in textwrap.wrap(para, max(10, w)) or [""]:
                 if y >= bottom:
@@ -814,11 +822,11 @@ class App:
             item["on"] = not item["on"]
         elif k == curses.KEY_RIGHT:
             st.fold(item, True)
-        elif k == curses.KEY_LEFT:
-            if item["parent"]:
-                st.pick = items.index(item["parent"])
-            else:
+        elif k == curses.KEY_LEFT:  # like the tree: fold an open folder, otherwise go up to its parent
+            if item["open"]:
                 st.fold(item, False)
+            elif item["parent"]:
+                st.pick = items.index(item["parent"])
         elif k in (10, 13, curses.KEY_ENTER):
             old = CONFIG_PATH.read_text() if CONFIG_PATH.exists() else "# lobby: your settings. Defaults: lobby --print-config\n"
             CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -838,8 +846,8 @@ class App:
         me = os.path.abspath(sys.argv[0])
         prompt = (f"Set up lobby, the launcher that opens in every new terminal tab (github.com/{REPO}). "
                   f"Its config file is {tilde(CONFIG_PATH)}; `{me} --print-config` prints every key with its default. "
-                  "Find where my projects live: look at the folders in ~, skip Library and the macOS folders, "
-                  "and ask before reading Documents, Desktop or Downloads. ")
+                  "Find where my projects live: look at the folders in ~ at any depth, skip Library and Applications; "
+                  "Desktop, Documents and Downloads can hold projects too, but ask before reading them. ")
         if self.arturo.bin:
             prompt += (f"Arturo is installed: `{self.arturo.bin} progetti --json` lists my projects with their "
                        "folder (\"dove\"): use it to choose the roots. ")
@@ -1076,6 +1084,8 @@ class App:
             self.searching = True
         elif k == ord("q"):
             self.choice = self.default_choice()
+        elif k == ord("c"):  # the setup screen, as on first launch
+            self.setup = Setup(self.cfg)
         elif k == ord("u") and self.updates.notice():
             self.choice = (None, self.updates.command())
         elif n and n.kind == "project":
@@ -1172,6 +1182,8 @@ if __name__ == "__main__":
     try:
         cfg = load_config()
         set_language(cfg)
+        if "--auto" in sys.argv and not cfg.getboolean("lobby", "autostart"):
+            launch()  # autostart off: the tab gets the plain shell, as if lobby weren't hooked in
         if sys.stdin.isatty():
             os.environ.setdefault("ESCDELAY", "25")
             set_title("lobby")

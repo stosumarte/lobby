@@ -39,7 +39,7 @@ Put this line at the very top of `~/.zshrc` (bash: `~/.bashrc`), above anything 
 or asks for input, such as Powerlevel10k's instant prompt:
 
 ```sh
-[[ -z $LOBBY && $- == *i* && -t 0 ]] && exec ~/.local/bin/lobby
+[[ -z $LOBBY && $- == *i* && -t 0 ]] && exec ~/.local/bin/lobby --auto
 ```
 
 Every new interactive shell turns into lobby. The shell lobby opens for you carries `LOBBY=1`,
@@ -52,12 +52,15 @@ don't want it there.
 Make lobby tmux's default command, in `~/.tmux.conf`:
 
 ```tmux
-set -g default-command "$HOME/.local/bin/lobby"
+set -g default-command "$HOME/.local/bin/lobby --auto"
 ```
 
 then `tmux source-file ~/.tmux.conf`. It applies to new windows and new panes. With iTerm2's tmux
 integration (`tmux -CC`) every new tab is a tmux window, so it opens on lobby too.
 Only with tmux, `g` jumps to a Claude session already open in another window.
+
+`--auto` tells lobby it was opened by a new tab. To stop it opening by itself without touching these
+lines, set `autostart = no` in the config: new tabs get your plain shell, and `lobby` still opens it by hand.
 
 Needs Python 3: on macOS `/usr/bin/python3` comes with the Command Line Tools (`xcode-select --install`).
 Built and used on macOS; Linux should work but is untested.
@@ -78,6 +81,7 @@ To update, run the `curl` line again. `lobby --version` tells which one you have
 | `o` | reveal the folder in Finder |
 | `/` | search; `esc` clears it |
 | `esc` `q` | start the first launcher (your shell) |
+| `c` | open the setup screen: language and project folders |
 | `u` | update lobby, when the title bar shows a new version: `brew upgrade`, `git pull` or a fresh download, depending on how it was installed |
 
 Any key stops the countdown.
@@ -90,12 +94,14 @@ Every folder you tick becomes a category in the tree, named after the folder: ti
 for one category, or the folders inside it for one category each. Or press `a`: Claude Code starts
 in the tab, looks at your folders (and your projects, when the Arturo plugin is installed), proposes a
 config and writes it once you agree. `esc` asks again next time;
-`lobby --setup` opens the same screen whenever you want to change it.
+`c` in lobby, or `lobby --setup`, opens the same screen whenever you want to change it.
 
 Optional: `~/.config/lobby/config.ini`. Every key has a default; `lobby --print-config` prints them all.
 
 ```ini
 [lobby]
+# open by itself in new tabs (lines with --auto); no = plain shell, `lobby` by hand still works
+autostart = yes
 # seconds before the first launcher starts; 0 waits forever
 timeout = 5
 # xterm-256 colour of the title bar and the highlight
