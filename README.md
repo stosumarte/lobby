@@ -22,8 +22,25 @@ curl -fsSL https://github.com/stosumarte/lobby/releases/latest/download/lobby -o
 chmod +x ~/.local/bin/lobby
 ```
 
-Try it by hand with `~/.local/bin/lobby`. To get it in every new tab, make it tmux's default command,
-in `~/.tmux.conf`:
+Try it by hand with `~/.local/bin/lobby`. Then pick one of the two ways below to get it in every new tab.
+
+### Without tmux
+
+Put this line at the very top of `~/.zshrc` (bash: `~/.bashrc`), above anything that prints
+or asks for input, such as Powerlevel10k's instant prompt:
+
+```sh
+[[ -z $LOBBY && $- == *i* && -t 0 ]] && exec ~/.local/bin/lobby
+```
+
+Every new interactive shell turns into lobby. The shell lobby opens for you carries `LOBBY=1`,
+so the line runs once per tab and never loops; shells you start from there skip it too.
+It works in any terminal app, and also in SSH logins: add your own conditions to the line if you
+don't want it there.
+
+### With tmux
+
+Make lobby tmux's default command, in `~/.tmux.conf`:
 
 ```tmux
 set -g default-command "$HOME/.local/bin/lobby"
@@ -31,6 +48,7 @@ set -g default-command "$HOME/.local/bin/lobby"
 
 then `tmux source-file ~/.tmux.conf`. It applies to new windows and new panes. With iTerm2's tmux
 integration (`tmux -CC`) every new tab is a tmux window, so it opens on lobby too.
+Only with tmux, `g` jumps to a Claude session already open in another window.
 
 Needs Python 3: on macOS `/usr/bin/python3` comes with the Command Line Tools (`xcode-select --install`).
 Built and used on macOS; Linux should work but is untested.

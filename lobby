@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """lobby: the room every new terminal tab opens in.
 
-Meant as tmux's default-command, so every new window (tab) opens on it:
-    set -g default-command ~/.local/bin/lobby      # in ~/.tmux.conf
+Every new tab opens on it in one of two ways (README has the details):
+    [[ -z $LOBBY && $- == *i* && -t 0 ]] && exec ~/.local/bin/lobby    # top of ~/.zshrc
+    set -g default-command ~/.local/bin/lobby                         # or in ~/.tmux.conf
 It works the same when run by hand.
 
 Top: launchers from the config; the first one starts by itself after a timeout.
@@ -17,13 +18,13 @@ Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
 Dry run without a terminal: lobby --check · version: lobby --version
 Python 3 standard library only (tested on 3.9). Any error falls back to the shell.
 """
-import configparser, curses, glob, json, os, re, shlex, shutil, subprocess, sys, textwrap, time
+import configparser, curses, glob, json, os, pwd, re, shlex, shutil, subprocess, sys, textwrap, time
 from pathlib import Path
 
-__version__ = "0.1.0"  # bump it and push to main: CI checks the script and publishes the release
+__version__ = "0.2.0"  # bump it and push to main: CI checks the script and publishes the release
 
 HOME = Path.home()
-SHELL = os.environ.get("SHELL", "/bin/sh")
+SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
 LOGIN = "-" + os.path.basename(SHELL)
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lobby" / "config.ini"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
@@ -83,7 +84,9 @@ def load_config():
 # ── launching: every path ends in a shell ─────────────────────────────────────────────
 
 def launch(folder=None, cmd=None):
-    """No cmd: plain login shell. With cmd: run it in folder, then leave a shell there."""
+    """No cmd: plain login shell. With cmd: run it in folder, then leave a shell there.
+    LOBBY=1 tells a shell rc that starts lobby not to start it again (see README)."""
+    os.environ["LOBBY"] = "1"
     if not cmd:
         if folder:
             os.chdir(folder)
@@ -324,6 +327,10 @@ class App:
             return []
         return [s for s in self.sessions if s.get("cwd") == n.folder or s.get("cwd", "").startswith(n.folder + "/")]
 
+    def can_jump(self, n):
+        # only from inside tmux: outside it, select-window would move another client's view
+        return bool(os.environ.get("TMUX")) and any(s.get("tmux") for s in self.sessions_in(n))
+
     def color(self, role, selected=False, bold=False):
         return curses.color_pair(role + SELECTED if selected else role) | (curses.A_BOLD if bold else 0)
 
@@ -477,7 +484,7 @@ class App:
             keys += [("←→", "fold"), ("⏎", "toggle")]
         elif n and n.kind == "project":
             keys += [("⏎", "open"), ("s", "shell"), ("r", "resume"), ("o", "reveal")]
-            if self.sessions_in(n):
+            if self.can_jump(n):
                 keys.append(("g", "jump"))
         elif n:
             keys.append(("⏎", "start"))
@@ -682,7 +689,7 @@ class App:
 
     def jump(self, n):
         # sessions file: "tmux": "session:@window.%pane"
-        target = (self.sessions_in(n)[0].get("tmux") or "").split(":")[-1].split(".")
+        target = next(s["tmux"] for s in self.sessions_in(n) if s.get("tmux")).split(":")[-1].split(".")
         if len(target) == 2:
             subprocess.run(["tmux", "select-window", "-t", target[0]], capture_output=True)
             subprocess.run(["tmux", "select-pane", "-t", target[1]], capture_output=True)
@@ -751,7 +758,7 @@ class App:
                 self.activate(n, "shell")
             elif k == ord("r"):
                 self.activate(n, "resume")
-            elif k == ord("g") and self.sessions_in(n):
+            elif k == ord("g") and self.can_jump(n):
                 self.jump(n)
             elif k == ord("o"):
                 subprocess.run([REVEAL, n.folder], capture_output=True)
