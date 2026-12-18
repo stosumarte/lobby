@@ -92,6 +92,9 @@ IT = {  # English text -> Italian; {names} must match
         "Non spuntata. Spunta le cartelle che contengono i tuoi progetti: ognuna diventa una categoria dell'albero.",
     "Space or enter ticks it or unticks it, → opens the folders inside.":
         "Spazio o invio mettono o tolgono la spunta, → apre le cartelle che contiene.",
+    "The number is its place in the tree: a folder you tick goes last, so untick and tick again to move it down.":
+        "Il numero è il suo posto nell'albero: una cartella spuntata va in fondo, quindi togli e rimetti la spunta "
+        "per spostarla in fondo.",
     "Not sure? Press a: Claude Code looks at your folders{arturo} and writes the setup with you.":
         "Non sai cosa scegliere? Premi a: Claude Code guarda le tue cartelle{arturo} e scrive le impostazioni con te.",
     " and your Arturo projects": " e i tuoi progetti di Arturo",
@@ -372,7 +375,7 @@ class Node:
 
 def subfolders(d, prefix):
     return sorted((c for c in d.iterdir() if c.is_dir() and not c.name.startswith(".")),
-                  key=lambda c: (bool(prefix) and c.name.startswith(prefix), c.name.lower()))
+                  key=lambda c: (not (prefix and c.name.startswith(prefix)), c.name.lower()))  # groups first
 
 
 def root_folders(cfg):
@@ -433,10 +436,10 @@ def build_tree(cfg, arturo):
                                  children=[project(c, d) for c in subfolders(d, prefix)]))
             else:
                 kids.append(project(d, root))
-        if recent:  # projects by last worked on, groups stay after them in A to Z order
+        if recent:  # projects by last worked on, groups stay before them in A to Z order
             for g in kids:
                 g.children.sort(key=last_worked, reverse=True)
-            kids.sort(key=lambda n: (n.kind == "group", -last_worked(n) if n.kind == "project" else 0))
+            kids.sort(key=lambda n: (n.kind != "group", -last_worked(n) if n.kind == "project" else 0))
         top.append(Node(root.name, "section", str(root), children=kids))
     # Arturo projects outside the roots: in their own folder when it exists, otherwise in ~
     others = []
@@ -488,7 +491,8 @@ class Setup:
     """The folders in ~, each unfolding to its subfolders: every ticked one becomes a category.
     Starts ticked on what the config shows now; roots it can't list (deeper, outside ~) stay as extra rows."""
     def __init__(self, cfg, arturo=False):
-        self.current = set(root_folders(cfg))
+        self.order = [os.path.normpath(p) for p in root_folders(cfg)]  # the ticked folders in the tree's order: a new tick goes last
+        self.current = set(self.order)
         self.items = [self.item(d, 0) for d in self.folders(HOME) if d.name not in SKIPPED_FOLDERS]
         self.reveal(self.items)
         shown = {str(i["path"]) for i in self.visible()}
@@ -540,12 +544,15 @@ class Setup:
             item["kids"] = [self.item(c, item["depth"] + 1, item) for c in self.folders(item["path"])]
         item["open"] = open_ and bool(item["kids"])
 
-    def roots(self, items=None):
-        out = []
-        for item in self.items if items is None else items:
-            out += [tilde(item["path"])] if item["on"] else []
-            out += self.roots(item["kids"] or [])
-        return out
+    def tick(self, item):
+        item["on"] = not item["on"]
+        if item["on"]:
+            self.order.append(str(item["path"]))
+        else:
+            self.order.remove(str(item["path"]))
+
+    def roots(self):
+        return [tilde(p) for p in self.order]
 
 
 def fuzzy(text, query):
@@ -621,9 +628,13 @@ def init_colors(theme, accent=""):
         LINE: (pick(t[5], curses.COLOR_WHITE), pick(238, curses.COLOR_BLACK)),
         TEXT: (-1, pick(16, curses.COLOR_BLACK)),
     }
+    # the selection: a dark shade of the accent with the colours of the text, so it isn't taken for a
+    # button (solid accent); with 8 colours there is no shade, and it stays on the accent
+    sel_bg = pick(ramp(bar)[2], bar)
     for role, (fg, fg_sel) in roles.items():
         curses.init_pair(role, fg, -1)
-        curses.init_pair(role + SELECTED, fg_sel, bar)
+        on_bar = 255 if fg == -1 else t[1] if role == LINE else fg  # the tree lines can share the shade
+        curses.init_pair(role + SELECTED, pick(on_bar, fg_sel), sel_bg)
     curses.init_pair(TITLE, pick(16, curses.COLOR_BLACK), bar)
     # the ⋯ button of the touch title bar: the accent colour one shade darker
     curses.init_pair(HEADBTN, pick(16, curses.COLOR_BLACK), pick(ramp(bar)[5], curses.COLOR_RED) if rich else bar)
@@ -852,6 +863,11 @@ class App:
     def color(self, role, selected=False, bold=False):
         return curses.color_pair(role + SELECTED if selected else role) | (curses.A_BOLD if bold else 0)
 
+    def bar(self, y, lw):
+        """One line of the selection: the shaded bar and its accent edge on the left."""
+        self.put(y, 1, " " * lw, self.color(TEXT, True))
+        self.put(y, 1, "▌", self.color(ACCENT, True))
+
     def put(self, y, x, text, attr=0, width=None):
         h, w = self.scr.getmaxyx()
         if not 0 <= y < h or x >= w:
@@ -970,7 +986,7 @@ class App:
             tall, sel = self.row_height(i), i == self.cur
             if n:
                 for dy in range(tall if sel else 0):  # the highlight bar covers the whole row
-                    self.put(y + dy, 1, " " * lw, self.color(TEXT, True))
+                    self.bar(y + dy, lw)
                 self.draw_row(y + tall // 2, lw, n, branch, sel)
                 if tall > 1 and branch:  # the tree lines run through the extra lines
                     above = branch.replace("├─", "│ ").replace("└─", "│ ")
@@ -1109,8 +1125,7 @@ class App:
     def draw_row(self, y, lw, n, branch, sel):
         c = lambda role, bold=False: self.color(role, sel, bold)
         if sel:
-            self.put(y, 1, " " * lw, c(TEXT))
-            self.put(y, 1, "›", c(TEXT, True))
+            self.bar(y, lw)
         x = 3
         if n.kind == "section":
             arrow = "▾" if (n.open or self.query) else "▸"
@@ -1180,8 +1195,7 @@ class App:
         y = top + (rh - 1) // 2  # the text line; the others are margin, part of the row
         if sel:
             for dy in range(rh):
-                self.put(top + dy, 1, " " * lw, self.color(TEXT, True))
-            self.put(y, 1, "›", self.color(TEXT, True, bold=True))
+                self.bar(top + dy, lw)
         if item.get("fixed"):  # enter opens its list, ←→ step through it
             label, options, now = self.fixed_options(item["fixed"])
             value = next(text for text, v in options if v == now)
@@ -1189,7 +1203,7 @@ class App:
             self.put(y, 15, f"‹ {value} ›", self.color(TEXT, sel, bold=True), width=lw - 14)
             return
         arrow = "  " if item["kids"] == [] else "▾ " if item["open"] else "▸ "
-        box = "[x]" if item["on"] else "[ ]"
+        box = f"[{self.setup.order.index(str(item['path'])) + 1}]" if item["on"] else "[ ]"  # its place in the tree
         role = ACCENT if item["on"] else TEXT
         self.put(y, 3 + 4 * item["depth"], f"{arrow}{box} {item['label']}", self.color(role, sel, bold=item["on"]),
                  width=lw - 4 - 4 * item["depth"])
@@ -1220,7 +1234,9 @@ class App:
             text = [T("Ticked: it becomes the category {name}, and the folders inside it are its projects.",
                       name=item["path"].name.upper()) if item["on"] else
                     T("Not ticked. Tick the folders that hold your projects: each one becomes a category in the tree."),
-                    T("Space or enter ticks it or unticks it, → opens the folders inside.")]
+                    T("Space or enter ticks it or unticks it, → opens the folders inside."),
+                    T("The number is its place in the tree: a folder you tick goes last, so untick and tick again "
+                      "to move it down.")]
         self.put(y, x, title, self.color(ACCENT, bold=True), width=w)
         self.put(y + 1, x, sub, self.color(DIM), width=w)
         y += 3
@@ -1288,7 +1304,7 @@ class App:
             self.open_dialog(label, options, [v for _, v in options].index(now), lambda v: self.set_fixed(f, v),
                              on_move=undo, on_cancel=undo and (lambda: undo(now)))
         elif k in (10, 13, curses.KEY_ENTER, ord(" ")):
-            item["on"] = not item["on"]
+            st.tick(item)
         elif k == curses.KEY_RIGHT:
             st.fold(item, True)
         elif k == curses.KEY_LEFT:  # like the tree: fold an open folder, otherwise go up to its parent
@@ -1838,6 +1854,18 @@ def check():
     assert last_worked(Node("a", "project", None, {"data": "2026-01-02"})) > \
         last_worked(Node("b", "project", None, {"data": "2026-01-01"})) > last_worked(Node("c", "project")) == 0
     assert st.fixed == 6 and "~" not in st.roots(), "the fixed setup rows are never folders"
+    free = [i for i in st.items[st.fixed:] if not i["on"]][:2]
+    for i in free:
+        st.tick(i)
+    assert st.roots()[len(st.roots()) - len(free):] == [tilde(i["path"]) for i in free], "a new tick goes last"
+    for i in free:
+        st.tick(i)
+    assert st.state() == st.start, "unticking gives the order back"
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        for name in ("b", "_z", "a"):
+            os.mkdir(os.path.join(d, name))
+        assert [c.name for c in subfolders(Path(d), "_")] == ["_z", "a", "b"], "groups before the projects"
     assert sgr_mouse("[<0;5;3M") == (0, 4, 2, False) and sgr_mouse("[<65;1;1m") == (65, 0, 0, True)
     assert sgr_mouse("[A") is None, "an arrow key is not the mouse"
     dots = cells(chair_model(), 8, 4, "braille", 0.5, 0.3, lambda part, light: 200)

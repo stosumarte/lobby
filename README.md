@@ -105,7 +105,9 @@ With the Arturo plugin installed, a fifth row picks how a project session starts
 `enter` on these rows opens their list (`←→` steps through it), `enter` or `space` ticks a folder,
 `s` saves after a yes, and `esc` leaves, asking first only if something changed. The mouse works too.
 Every folder you tick becomes a category in the tree, named after the folder: tick `~/Projects`
-for one category, or the folders inside it for one category each. Or press `a`: Claude Code starts
+for one category, or the folders inside it for one category each. The number in a ticked box is the
+category's place in the tree: a folder you tick goes last, so untick and tick again to move it down
+(or write the order in `roots`). Or press `a`: Claude Code starts
 in the tab, looks at your folders (and your projects, when the Arturo plugin is installed), proposes a
 config and writes it once you agree. `esc` asks again next time;
 `c` in lobby, or `lobby --setup`, opens the same screen whenever you want to change it.
@@ -157,6 +159,7 @@ client in use, so one session shared by a laptop and a phone shows each its own 
 
 How the tree is read: every folder in `roots` is a section, and each of its subfolders is a project.
 A subfolder whose name starts with `_` is a group, and the folders inside it are projects.
+Sections follow the order of `roots`; inside a section the groups come first, then the projects.
 
 `lobby --check` prints the tree it would show and runs its self-checks, without a terminal.
 
