@@ -23,7 +23,7 @@ or hands the job to Claude Code (a); lobby --setup opens it again.
 Dry run without a terminal: lobby --check · version: lobby --version
 Python 3 standard library only (tested on 3.9). Any error falls back to the shell.
 """
-import configparser, curses, glob, json, os, pwd, re, shlex, shutil, subprocess, sys, textwrap, threading, time
+import colorsys, configparser, curses, glob, json, math, os, pwd, re, shlex, shutil, subprocess, sys, textwrap, threading, time
 import urllib.request
 from pathlib import Path
 
@@ -44,11 +44,19 @@ MONTHS = {"en": "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(),
 DAYS = {"en": "Mon Tue Wed Thu Fri Sat Sun".split(), "it": "lun mar mer gio ven sab dom".split()}
 IT = {  # English text -> Italian; {names} must match
     "move": "muovi", "tick": "spunta", "fold": "piega", "save": "salva", "ask claude": "chiedi a claude",
+    "commands": "comandi", "COMMANDS": "COMANDI", "shell in the folder": "shell nella cartella",
+    "resume a claude session": "riprendi una sessione di claude", "show in Finder": "mostra nel Finder",
+    "go to its open window": "vai alla sua finestra aperta",
     "next": "avanti", "cancel": "annulla", "create": "crea", "back": "indietro",
     "open": "apri", "clear": "cancella", "toggle": "apri/chiudi", "resume": "riprendi", "reveal": "mostra",
     "jump": "vai", "start": "avvia", "search": "cerca", "LANGUAGE": "LINGUA", "FOLDERS": "CARTELLE", "setup": "impostazioni",
     "SESSION": "SESSIONE", "THEME": "TEMA", "never": "mai", "choose": "scegli", "change": "cambia",
     "exit": "esci", "yes": "sì", "discard": "scarta",
+    "ANIMATION": "ANIMAZIONE", "3D, turning": "3D, gira", "still": "ferma", "braille, turning": "braille, gira",
+    "braille, still": "braille, ferma", "none": "nessuna",
+    "The chair at the bottom of the panel: 3D in colour, or braille dots, which are finer but one colour a "
+    "character.": "La sedia in fondo al pannello: in 3D a colori, oppure a punti braille, più fini ma di un solo "
+    "colore per carattere.",
     "Save and exit?": "Salvare e uscire?", "Save the changes?": "Salvare le modifiche?", "starts with /inizio <project>": "parte con /inizio <progetto>", "starts empty": "parte vuota",
     "NEW PROJECT": "NUOVO PROGETTO", "new project": "nuovo progetto", "SETUP": "IMPOSTAZIONI",
     "where": "dove", "name": "nome", "about": "info", "progress": "a che punto",
@@ -129,6 +137,8 @@ accent =
 check_updates = yes
 # what you read: en, it, or auto (from $LANG); keys are the same in every language
 language = auto
+# the chair in the details panel: 3d (turning), static, braille, braille_static or off
+animation = 3d
 
 [projects]
 # folders shown as sections, comma separated, ~ and globs allowed
@@ -152,6 +162,12 @@ enabled = auto
 inizio = yes
 # the command for inizio = yes; {slug} is its Arturo name
 open = claude '/inizio {slug}'
+
+[devices]
+# touch screens that reach this terminal over SSH or mosh: name = address, touch (or keyboard).
+# The address is the first field of SSH_CONNECTION; inside tmux, of the client in use.
+# Touch: taller rows, a tap opens, the key hints at the bottom are buttons. Other devices: keyboard.
+# phone = 100.64.0.1, touch
 
 [launchers]
 # entries above the tree, top to bottom: label = command (empty = plain shell).
@@ -318,6 +334,25 @@ def git(folder):
     return _git_cache[folder]
 
 
+def device_mode(cfg):
+    """touch or keyboard: the [devices] line of the address this terminal is reached from."""
+    table = {}
+    for _, value in cfg.items("devices"):
+        parts = [p.strip() for p in value.split(",")]
+        if len(parts) == 2:
+            table[parts[0]] = parts[1]
+    if not table:
+        return "keyboard"
+    conn = os.environ.get("SSH_CONNECTION", "")
+    if os.environ.get("TMUX"):  # the server's environment is stale: ask the client in use
+        pid = subprocess.run(["tmux", "display", "-p", "#{client_pid}"], capture_output=True, text=True).stdout.strip()
+        env = subprocess.run(["ps", "-E", "-o", "command=", "-p", pid], capture_output=True, text=True).stdout \
+            if pid.isdigit() else ""
+        m = re.search(r"\bSSH_CONNECTION=(\S+)", env)
+        conn = m.group(1) if m else ""
+    return "touch" if table.get(conn.split()[0] if conn else "") == "touch" else "keyboard"
+
+
 def short_date(iso):
     if not iso or len(iso) < 10:
         return ""
@@ -428,6 +463,12 @@ def tilde(path):
     return "~" + path[len(home):] if path == home or path.startswith(home + os.sep) else path
 
 
+def sgr_mouse(seq):
+    """(button, x, y, released) from what follows ESC in an SGR mouse report, "[<b;x;yM" or "...m"; else None."""
+    m = re.fullmatch(r"\[<(\d+);(\d+);(\d+)([Mm])", seq)
+    return (int(m[1]), int(m[2]) - 1, int(m[3]) - 1, m[4] == "m") if m else None
+
+
 def set_key(text, section, key, value):
     """The config text with key = value in [section]; comments and everything else stay."""
     line, lines = f"{key} = {value}", text.splitlines()
@@ -453,7 +494,7 @@ class Setup:
         shown = {str(i["path"]) for i in self.visible()}
         self.items += [dict(self.item(Path(p), 0), label=tilde(p), kids=[]) for p in sorted(self.current - shown)]
         # rows above the folders, never ticked: language, theme, and with Arturo how a project session starts
-        fixed = ["lang", "theme", "timer", "sort"] + (["inizio"] if arturo else [])
+        fixed = ["lang", "theme", "timer", "sort", "anim"] + (["inizio"] if arturo else [])
         self.items[:0] = [dict(self.item(HOME, 0), fixed=f, kids=[], on=False) for f in fixed]
         self.fixed = len(fixed)
         self.inizio = cfg.getboolean("arturo", "inizio")
@@ -461,12 +502,13 @@ class Setup:
         self.timeout = max(0.0, cfg.getfloat("lobby", "timeout"))
         self.timeouts = sorted({0, 3, 5, 10, 15, 30, self.timeout})  # a value set by hand stays reachable
         self.sort = "recent" if cfg.get("projects", "sort") == "recent" else "name"
+        self.anim = cfg.get("lobby", "animation") if cfg.get("lobby", "animation") in ANIMATIONS else "3d"
         self.pick = 0
         self.start = self.state()
 
     def state(self):
         """What saving would write: leaving with no change asks nothing."""
-        return LANG, self.theme, self.timeout, self.sort, self.inizio, self.roots()
+        return LANG, self.theme, self.timeout, self.sort, self.anim, self.inizio, self.roots()
 
     def item(self, path, depth, parent=None):
         return {"path": path, "label": path.name, "depth": depth, "on": str(path) in self.current,
@@ -546,8 +588,11 @@ def count_projects(n):
 
 # ── interface ─────────────────────────────────────────────────────────────────────────
 
-ACCENT, DIM, GREEN, YELLOW, RED, LINE, TEXT, TITLE = range(1, 9)
+ACCENT, DIM, GREEN, YELLOW, RED, LINE, TEXT, TITLE, HEADBTN = range(1, 10)
 SELECTED = 10  # pair + SELECTED = same role on the highlight bar
+KEYLINE = 21  # the shortcut chips of the key hints line
+ANIMATIONS = {"3d": "3D, turning", "static": "still", "braille": "braille, turning",
+              "braille_static": "braille, still", "off": "none"}
 # xterm-256 colours: accent (title bar, highlight), dim, green, yellow, red, line.
 # ponytail: 8-colour terminals ignore the theme and keep the basic colours
 THEMES = {
@@ -580,6 +625,187 @@ def init_colors(theme, accent=""):
         curses.init_pair(role, fg, -1)
         curses.init_pair(role + SELECTED, fg_sel, bar)
     curses.init_pair(TITLE, pick(16, curses.COLOR_BLACK), bar)
+    # the ⋯ button of the touch title bar: the accent colour one shade darker
+    curses.init_pair(HEADBTN, pick(16, curses.COLOR_BLACK), pick(ramp(bar)[5], curses.COLOR_RED) if rich else bar)
+    # a shortcut is a grey chip, as <kbd> on the web
+    curses.init_pair(KEYLINE, pick(252, curses.COLOR_WHITE), pick(237, curses.COLOR_BLACK))
+
+
+# ── 3d: the chair in the panel ────────────────────────────────────────────────────────
+# A tiny flat-shaded renderer: boxes, a z-buffer, and two pixels per character cell ("▀" with its
+# foreground on top and background below), the finest full-colour grid every terminal can show.
+
+def rgb(c):
+    """xterm-256 index -> (r, g, b)."""
+    if c < 16:
+        return [(0, 0, 0), (128, 0, 0), (0, 128, 0), (128, 128, 0), (0, 0, 128), (128, 0, 128), (0, 128, 128),
+                (192, 192, 192), (128, 128, 128), (255, 0, 0), (0, 255, 0), (255, 255, 0), (0, 0, 255),
+                (255, 0, 255), (0, 255, 255), (255, 255, 255)][c]
+    if c >= 232:
+        v = 8 + 10 * (c - 232)
+        return v, v, v
+    c -= 16
+    levels = (0, 95, 135, 175, 215, 255)
+    return levels[c // 36], levels[c // 6 % 6], levels[c % 6]
+
+
+NEAREST = {}
+
+
+def nearest(r, g, b):
+    """The xterm-256 colour closest to an RGB value (cached, 6 bits a channel)."""
+    key = (int(r) >> 2, int(g) >> 2, int(b) >> 2)
+    if key not in NEAREST:
+        NEAREST[key] = min(range(16, 256), key=lambda k: sum((x - y) ** 2 for x, y in zip(rgb(k), (r, g, b))))
+    return NEAREST[key]
+
+
+def ramp(c, n=8):
+    """n xterm colours from dark to c, for shading: only greys and colours of the same hue,
+    so a dark amber turns grey instead of olive."""
+    hue = lambda k: colorsys.rgb_to_hsv(*(v / 255 for v in rgb(k)))
+    h0 = hue(c)[0]
+    near = [k for k in range(16, 256) if hue(k)[1] < 0.1 or min(abs(hue(k)[0] - h0), 1 - abs(hue(k)[0] - h0)) < 0.042]
+    near.append(c)
+    shade = lambda t: min(near, key=lambda k: sum((x - y) ** 2 for x, y in zip(rgb(k), t)))
+    return [shade(tuple(v * (0.15 + 0.85 * k / (n - 1)) for v in rgb(c))) for k in range(n)]
+
+
+def box(x0, y0, z0, x1, y1, z1, part):
+    p = [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+    return [((p[a], p[b], p[c], p[d]), part) for a, b, c, d in
+            ((0, 1, 3, 2), (4, 5, 7, 6), (0, 1, 5, 4), (2, 3, 7, 6), (0, 2, 6, 4), (1, 3, 7, 5))]
+
+
+def chair_model():
+    """A lobby chair: cushioned seat and backrest in the accent colour, metal legs and posts."""
+    faces = box(-0.52, -0.06, -0.5, 0.52, 0.12, 0.5, "seat")
+    faces += box(-0.52, 0.42, -0.56, 0.52, 0.98, -0.42, "seat")
+    for x in (-0.44, 0.36):
+        faces += box(x, 0.12, -0.52, x + 0.08, 0.46, -0.44, "metal")
+        for z in (-0.44, 0.36):
+            faces += box(x, -1.0, z, x + 0.08, -0.06, z + 0.08, "metal")
+    return faces
+
+
+def render(faces, w, h, yaw, pitch, color):
+    """w*h pixels, each an xterm colour or None. color(part, light 0..1) picks the colour of a face."""
+    cy, sy, cp, sp = math.cos(yaw), math.sin(yaw), math.cos(pitch), math.sin(pitch)
+    scale, dist = min(w, h) / 2.3, 5.0
+    lx, ly, lz = -0.45, 0.55, 0.7  # light from the upper left, in front
+    pix, depth = [None] * (w * h), [-1e9] * (w * h)
+    for quad, part in faces:
+        q = []
+        for x, y, z in quad:
+            x, z = x * cy + z * sy, z * cy - x * sy
+            y, z = y * cp - z * sp, y * sp + z * cp
+            q.append((x, y, z))
+        (ax, ay, az), (bx, by, bz), (qx, qy, qz) = q[0], q[1], q[2]
+        nx = (by - ay) * (qz - az) - (bz - az) * (qy - ay)
+        ny = (bz - az) * (qx - ax) - (bx - ax) * (qz - az)
+        nz = (bx - ax) * (qy - ay) - (by - ay) * (qx - ax)
+        size = math.sqrt(nx * nx + ny * ny + nz * nz) or 1
+        col = color(part, 0.25 + 0.75 * abs(nx * lx + ny * ly + nz * lz) / size)
+        s = [(w / 2 + x * scale * dist / (dist - z), h / 2 - y * scale * dist / (dist - z), z) for x, y, z in q]
+        for a, b, c in ((s[0], s[1], s[2]), (s[0], s[2], s[3])):
+            area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if abs(area) < 1e-9:
+                continue
+            for py in range(max(0, int(min(a[1], b[1], c[1]))), min(h, int(max(a[1], b[1], c[1])) + 1)):
+                for px in range(max(0, int(min(a[0], b[0], c[0]))), min(w, int(max(a[0], b[0], c[0])) + 1)):
+                    fx, fy = px + 0.5, py + 0.5
+                    u = ((c[0] - b[0]) * (fy - b[1]) - (c[1] - b[1]) * (fx - b[0])) / area
+                    v = ((a[0] - c[0]) * (fy - c[1]) - (a[1] - c[1]) * (fx - c[0])) / area
+                    if u < -1e-6 or v < -1e-6 or u + v > 1 + 1e-6:
+                        continue
+                    z = u * a[2] + v * b[2] + (1 - u - v) * c[2]
+                    i = py * w + px
+                    if z > depth[i]:
+                        depth[i], pix[i] = z, col
+    return pix
+
+
+def smooth(faces, w, h, yaw, pitch, color):
+    """render() at twice the size, each pixel the average of its four samples: softer edges.
+    A pixel less than half covered stays empty."""
+    big = render(faces, 2 * w, 2 * h, yaw, pitch, color)
+    out = []
+    for y in range(h):
+        for x in range(w):
+            s = [c for c in (big[(2 * y + dy) * 2 * w + 2 * x + dx] for dy in (0, 1) for dx in (0, 1)) if c is not None]
+            if len(s) < 2:
+                out.append(None)
+            elif s.count(s[0]) == len(s):
+                out.append(s[0])
+            else:
+                out.append(nearest(*(sum(rgb(c)[i] for c in s) / len(s) for i in range(3))))
+    return out
+
+
+BRAILLE = ((0, 0, 0x01), (0, 1, 0x02), (0, 2, 0x04), (1, 0, 0x08), (1, 1, 0x10), (1, 2, 0x20), (0, 3, 0x40), (1, 3, 0x80))
+
+
+def cells(faces, cols, rows, style, yaw, pitch, color):
+    """(row, col, char, fg, bg) for a box of cols x rows characters.
+    Half blocks: two colour pixels a character, softened edges. Braille: 2 x 4 dots a character,
+    finer but one colour each (the average of its dots)."""
+    out = []
+    if style.startswith("braille"):
+        pix = render(faces, cols * 2, rows * 4, yaw, pitch, color)
+        for r in range(rows):
+            for c in range(cols):
+                lit = [(bit, pix[(4 * r + dy) * 2 * cols + 2 * c + dx]) for dx, dy, bit in BRAILLE]
+                lit = [(bit, v) for bit, v in lit if v is not None]
+                if lit:
+                    vs = [v for _, v in lit]
+                    fg = vs[0] if vs.count(vs[0]) == len(vs) else nearest(*(sum(rgb(v)[i] for v in vs) / len(vs) for i in range(3)))
+                    out.append((r, c, chr(0x2800 + sum(bit for bit, _ in lit)), fg, -1))
+        return out
+    pix = smooth(faces, cols, rows * 2, yaw, pitch, color)
+    for r in range(rows):
+        for c in range(cols):
+            top, bottom = pix[2 * r * cols + c], pix[(2 * r + 1) * cols + c]
+            if top is not None:
+                out.append((r, c, "▀", top, -1 if bottom is None else bottom))
+            elif bottom is not None:
+                out.append((r, c, "▄", bottom, -1))
+    return out
+
+
+class Canvas:
+    """Draws a model in a box of characters; colour pairs are made as they are needed,
+    still pictures are drawn once and kept."""
+    FIRST = 32  # lower pairs belong to the interface
+
+    def __init__(self):
+        self.pairs, self.kept = {}, {}
+
+    def pair(self, fg, bg):
+        if (fg, bg) not in self.pairs:
+            n = self.FIRST + len(self.pairs)
+            if n >= min(256, curses.COLOR_PAIRS):  # attributes hold 8 bits of pair number
+                return None
+            curses.init_pair(n, fg, bg)
+            self.pairs[fg, bg] = n
+        return curses.color_pair(self.pairs[fg, bg])
+
+    def show(self, scr, y, x, cols, rows, style, faces, yaw, pitch, color):
+        if style not in ANIMATIONS or style == "off" or cols < 4 or rows < 2:
+            return
+        if style in ("static", "braille_static"):
+            key = (style, cols, rows, color(None, 1))
+            if key not in self.kept:
+                self.kept[key] = cells(faces, cols, rows, style, 0.6, pitch, color)
+            drawn = self.kept[key]
+        else:
+            drawn = cells(faces, cols, rows, style, yaw, pitch, color)
+        for r, c, ch, fg, bg in drawn:
+            attr = self.pair(fg, bg)
+            if attr is not None:
+                try:
+                    scr.addstr(y + r, x + c, ch, attr)
+                except curses.error:
+                    pass
 
 
 class App:
@@ -601,12 +827,18 @@ class App:
             self.setup = None
         self.message = ""
         self.cur, self.scroll = 0, 0  # starts on the first launcher
+        self.press = None  # a finger or button down: [start row, row of the last scroll, moved]
+        self.lw, self.header_at, self.header_rows = 0, [], 1  # list width; title bar buttons and height
         self.list = rows(self.top, "")
         self.list_y = 4
         self.wizard = None  # new project form: {"step", "targets", "pick", "name", "error"}
         self.choice = None
         self.dialog = None  # a popup over the screen, see open_dialog
         self.row_at = {}
+        self.touch = device_mode(cfg) == "touch"
+        self.list_at = {}  # screen row -> list index, for the mouse
+        self.footer_at, self.footer_rows = [], ()  # key hints; on a touch screen big buttons
+        self.canvas, self.chair, self.shades = Canvas(), chair_model(), {}
 
     def sessions_in(self, n):
         if n.kind != "project" or n.folder == str(HOME):
@@ -660,35 +892,29 @@ class App:
         h, w = scr.getmaxyx()
         self.list = rows(self.top, self.query)
         self.settle()
-        # short screens (a phone in landscape) drop the blank rows and the footer rule
+        # short screens (a phone in landscape) drop the blank rows and the footer rule;
+        # touch screens get a row of big buttons at the bottom
         compact = h < 20
-        self.list_y = 2 if compact else 4
+        big = self.touch and not compact
+        # touch: a title bar three rows high with "‹ back" and the ⋯ button, no key hints at the bottom
+        # (the rows' own taps, their ⋯ and the command list do it all); the rows carry their own margin,
+        # so the list starts right below the rule, and a free line stays at the bottom
+        self.list_y = 2 if compact else (4 if not (self.setup or self.wizard) else 5) if big else 4
         footer_y = h - 1 if compact else h - 2
-        bottom = footer_y if compact else h - 4  # first row below the list
-        self.draw_title(w)
-        self.draw_status(1 if compact else 2, w)
+        bottom = h - 1 if big else footer_y if compact else h - 4  # first row below the list
+        self.draw_title(w, 3 if big else 1)
+        self.draw_status(1 if compact else 3 if big else 2, w)
 
         panel = w >= 88
-        lw = min(54, w // 2) if panel else min(w - 1, 64)
+        self.lw = lw = min(54, w // 2) if panel else min(w - 1, 64)
         if self.setup:
             self.draw_setup(lw, bottom)
         elif self.wizard:
             self.draw_wizard(lw, bottom)
         else:
-            view = max(1, bottom - self.list_y)
-            if self.cur < self.scroll:
-                self.scroll = self.cur
-            elif self.cur >= self.scroll + view:
-                self.scroll = self.cur - view + 1
-            self.scroll = max(0, min(self.scroll, max(0, len(self.list) - view)))
-            for i, (n, branch) in enumerate(self.list[self.scroll:self.scroll + view]):
-                if n:
-                    self.draw_row(self.list_y + i, lw, n, branch, self.scroll + i == self.cur)
-            if self.scroll > 0:
-                self.put(self.list_y, lw, "▲", self.color(DIM))
-            if self.scroll + view < len(self.list):
-                self.put(bottom - 1, lw, "▼", self.color(DIM))
+            self.draw_list(lw, bottom)
 
+        end = None  # last row the panel text uses: the chair goes below it, bottom left
         if panel:
             for y in range(self.list_y, bottom):
                 self.put(y, lw + 2, "│", self.color(LINE))
@@ -696,34 +922,91 @@ class App:
             if self.wizard:
                 node = next(n for n in self.top if n.kind == "new")
             if self.setup:
-                self.draw_setup_help(self.list_y, lw + 6, w - lw - 9, bottom)
+                end = self.draw_setup_help(self.list_y, lw + 6, w - lw - 9, bottom)
             elif node:
-                self.draw_details(self.list_y, lw + 6, w - lw - 9, bottom - self.list_y, node)
+                end = self.draw_details(self.list_y, lw + 6, w - lw - 9, bottom - self.list_y, node)
+        if end is not None:
+            tall = min(7, bottom - end - 1)  # not "rows": that is the tree's function
+            self.draw_chair(bottom - tall, lw + 6, tall * 2, tall)
+        elif not panel and not compact and not self.setup and w - lw >= 9:
+            self.draw_chair(self.list_y, w - 8, 6, 3)  # tiny, beside the list
 
-        if not compact:
-            self.put(h - 3, 0, "─" * w, self.color(LINE))
-        self.draw_footer(footer_y, w)
+        if big:
+            self.footer_at, self.footer_rows = [], (h, h)  # no key hints: nothing to tap down there
+            if self.message:  # the free line at the bottom
+                self.put(h - 1, 3, self.message, self.color(RED if self.wizard else GREEN), width=w - 4)
+        else:
+            if not compact:
+                self.put(h - 3, 0, "─" * w, self.color(LINE))
+            self.draw_footer(footer_y, w)
         if self.dialog:
             self.draw_dialog(h, w)
         scr.refresh()
 
-    def draw_title(self, w):
+    def row_height(self, i):
+        """Touch screens: rows three lines high with the text in the middle; their margins already part
+        the groups, so the blank spacer rows go."""
+        if self.touch:
+            return 3 if self.list[i][0] else 0
+        return 1
+
+    def draw_list(self, lw, bottom):
+        if self.cur < self.scroll:
+            self.scroll = self.cur
+        while self.scroll < self.cur and sum(map(self.row_height, range(self.scroll, self.cur + 1))) > bottom - self.list_y:
+            self.scroll += 1
+        self.list_at, y, i = {}, self.list_y, self.scroll
+        while i < len(self.list) and y + self.row_height(i) <= bottom:
+            n, branch = self.list[i]
+            tall, sel = self.row_height(i), i == self.cur
+            if n:
+                for dy in range(tall if sel else 0):  # the highlight bar covers the whole row
+                    self.put(y + dy, 1, " " * lw, self.color(TEXT, True))
+                self.draw_row(y + tall // 2, lw, n, branch, sel)
+                if tall > 1 and branch:  # the tree lines run through the extra lines
+                    above = branch.replace("├─", "│ ").replace("└─", "│ ")
+                    self.put(y, 3, above, self.color(LINE, sel))
+                    self.put(y + tall - 1, 3, branch.replace("├─", "│ ").replace("└─", "  "), self.color(LINE, sel))
+            for dy in range(tall):
+                self.list_at[y + dy] = i
+            y, i = y + tall, i + 1
+        if self.scroll > 0:
+            self.put(self.list_y, lw, "▲", self.color(DIM))
+        if i < len(self.list):
+            self.put(bottom - 1, lw, "▼", self.color(DIM))
+
+    def draw_title(self, w, tall=1):
+        """The title bar. tall = 3 on touch screens, as the tmux tab bar: "‹ back" on the left of the
+        pages below the list, and on the right a ⋯ button for the command list."""
         now = time.localtime()
         hhmm = time.strftime("%H:%M")
         day, month = DAYS[LANG][now.tm_wday], MONTHS[LANG][now.tm_mon - 1]
         date = f"{day} {now.tm_mday} {month}" if LANG == "it" else f"{day} {month} {now.tm_mday}"
         clock = f"{date} · {hhmm}  "
+        more = "   ⋯   " if tall > 1 else ""
         left = len(f"  ◆ lobby {__version__}")
-        if w < len(clock) + left + 2:
-            clock = f"{hhmm}  " if w >= left + 9 else ""
-        self.put(0, 0, " " * w, self.color(TITLE))
-        x = self.put(0, 2, "◆ lobby", self.color(TITLE) | curses.A_BOLD)
-        x = self.put(0, x, f" {__version__}", self.color(TITLE))
+        if w < len(clock) + left + len(more) + 2:
+            clock = f"{hhmm}  " if w >= left + len(more) + 9 else ""
+        y = tall // 2
+        for dy in range(tall):
+            self.put(dy, 0, " " * w, self.color(TITLE))
+        self.header_at, self.header_rows = [], tall
+        if tall > 1 and (self.setup or self.wizard or self.searching or self.query):
+            x = self.put(y, 2, f"‹  {T('back')}", self.color(TITLE) | curses.A_BOLD)
+            self.header_at.append((0, x + 2, "esc"))
+        else:
+            x = self.put(y, 2, "◆ lobby", self.color(TITLE) | curses.A_BOLD)
+            x = self.put(y, x, f" {__version__}", self.color(TITLE))
         notice = self.updates.notice()
-        if notice and x + 3 + len(notice) + 2 + len(clock) <= w:
-            self.put(0, x + 3, notice, self.color(TITLE))
+        if notice and x + 3 + len(notice) + 2 + len(clock) + len(more) <= w:
+            self.put(y, x + 3, notice, self.color(TITLE))
         if clock:
-            self.put(0, w - len(clock), clock, self.color(TITLE))
+            self.put(y, w - len(more) - len(clock), clock, self.color(TITLE))
+        if more:  # a button one shade darker than the bar, the whole bar high
+            for dy in range(tall):
+                self.put(dy, w - len(more), " " * len(more), self.color(HEADBTN))
+            self.put(y, w - len(more), more, self.color(HEADBTN, bold=True))
+            self.header_at.append((w - len(more), w, "?"))
 
     def draw_status(self, y, w):
         """Search field, countdown bar, or a plain rule."""
@@ -754,18 +1037,22 @@ class App:
         keys = [(k, T(label)) for k, label in self.footer_keys()]
         msg = self.message
         attr_msg = self.color(RED if self.wizard else GREEN)
+        self.footer_rows = (y, y + 1)
         for gap, labels in ((3, True), (2, True), (1, False)):
-            width = sum(len(k) + (len(label) + 1 if labels else 0) + gap for k, label in keys) - gap
+            width = sum(len(k) + 2 + (len(label) + 1 if labels else 0) + gap for k, label in keys) - gap
             if width <= w - 4:
                 break
+        self.footer_at = []
         if msg and width + len(msg) + 3 > w - 4:  # no room for both: the message wins
             self.put(y, 2, msg, attr_msg, width=w - 3)
             return
         x = 2
-        for k, label in keys:
-            x = self.put(y, x, k, self.color(ACCENT, bold=True))
+        for k, label in keys:  # the key first, in a grey chip, as in htop's and nano's bottom bars
+            x0 = x
+            x = self.put(y, x, f" {k} ", self.color(KEYLINE, bold=True))
             if labels:
                 x = self.put(y, x + 1, label, self.color(DIM))
+            self.footer_at.append((x0, x, k))
             x += gap
         if msg:
             self.put(y, w - len(msg) - 2, msg, attr_msg)
@@ -791,7 +1078,24 @@ class App:
                 keys.append(("g", "jump"))
         elif n:
             keys.append(("⏎", "start"))
-        return keys + [("/", "search"), ("c", "setup"), ("esc", self.top[0].name if self.top else "shell")]
+        return keys + [("/", "search"), ("c", "setup"), ("esc", self.top[0].name if self.top else "shell"),
+                       ("?", "commands")]
+
+    def row_menu(self, n):
+        """The ⋯ at the end of a project row on a touch screen: that project's actions, as a list."""
+        self.commands(n.name, ("⏎", "r", "s", "o", "g"))
+
+    def commands(self, title=None, only=None):
+        """The command list (? or the ⋯ in the title bar): every action of this screen with its key;
+        a pick runs it. With only: just those keys, under title."""
+        # here there is room: the project actions get their full names
+        full = {"s": "shell in the folder", "r": "resume a claude session", "o": "show in Finder",
+                "g": "go to its open window"} if not (self.setup or self.wizard) else {}
+        keys = [(k, T(full.get(k, label))) for k, label in self.footer_keys()
+                if k not in ("↑↓", "←→", "?") and (only is None or k in only)]
+        width = max(len(label) for _, label in keys)
+        self.open_dialog(title or T("COMMANDS"), [(f"{label.ljust(width)}   {k}", k) for k, label in keys], 0,
+                         lambda k: self.on_key({"⏎": 10, "esc": 27}.get(k, ord(k))))
 
     def draw_row(self, y, lw, n, branch, sel):
         c = lambda role, bold=False: self.color(role, sel, bold)
@@ -828,6 +1132,8 @@ class App:
             if t and t[1]:
                 marks.append((f"!{t[1]}", RED))
             marks.append((short_date(n.project.get("data")).rjust(6), DIM))
+        if self.touch and n.kind == "project":  # its actions, one tap away: see row_menu
+            marks.append((" ⋯", ACCENT))
         room = sum(len(text) + 1 for text, _ in marks)
         self.put(y, x, n.name, c(TEXT, bool(n.project)), width=lw - x - room - 2)
         xm = lw - room - 1
@@ -866,7 +1172,7 @@ class App:
             label, options, now = self.fixed_options(item["fixed"])
             value = next(text for text, v in options if v == now)
             self.put(y, 3, label, self.color(ACCENT, sel, bold=True))
-            self.put(y, 13, f"‹ {value} ›", self.color(TEXT, sel, bold=True), width=lw - 12)
+            self.put(y, 15, f"‹ {value} ›", self.color(TEXT, sel, bold=True), width=lw - 14)
             return
         arrow = "  " if item["kids"] == [] else "▾ " if item["open"] else "▸ "
         box = "[x]" if item["on"] else "[ ]"
@@ -890,6 +1196,8 @@ class App:
                     "sort": [T("How the projects are listed: A to Z, or the ones you worked on last at the top."),
                              T("Last means the newest of Arturo's last handoff, the last change in the folder and the "
                                "last git change.")],
+                    "anim": [T("The chair at the bottom of the panel: 3D in colour, or braille dots, which are finer "
+                               "but one colour a character.")],
                     "inizio": [T("What enter does on a project Arturo knows."),
                                T("/inizio picks up where you left off, with the last handoff and the todos. Empty opens "
                                  "a plain Claude session.")]}[f]
@@ -909,10 +1217,11 @@ class App:
             for para in paras:
                 for line in textwrap.wrap(para, max(10, w)):
                     if y >= bottom:
-                        return
+                        return y
                     self.put(y, x, line, self.color(role))
                     y += 1
                 y += 1
+        return y
 
     def fixed_options(self, f):
         """A fixed setup row: its label, its (text, value) options, its value now."""
@@ -925,6 +1234,8 @@ class App:
             return T("TIMER"), [(f"{t:g} s" if t else T("never"), t) for t in st.timeouts], st.timeout
         if f == "sort":
             return T("ORDER"), [(T("A to Z"), "name"), (T("recent first"), "recent")], st.sort
+        if f == "anim":
+            return T("ANIMATION"), [(T(text), v) for v, text in ANIMATIONS.items()], st.anim
         return T("SESSION"), [(T("starts with /inizio <project>"), True), (T("starts empty"), False)], st.inizio
 
     def set_fixed(self, f, value):
@@ -939,6 +1250,8 @@ class App:
             st.timeout = value
         elif f == "sort":
             st.sort = value
+        elif f == "anim":
+            st.anim = value  # shown at once in the panel
         else:
             st.inizio = value
 
@@ -1011,7 +1324,9 @@ class App:
             row = sum(len(s) for s in labels) + 2 * (len(labels) - 1)
             inner, body = max(len(d["text"]), row), 5
         else:
-            inner, body = max([len(d["title"]) + 2] + [len(s) + 2 for s in labels]), len(labels) + 2
+            # touch: list rows three lines high, as in the main list; two, or one, when the screen is short
+            rh = next((r for r in ((3, 2) if self.touch else ()) if len(labels) * r + 4 <= h), 1)
+            inner, body = max([len(d["title"]) + 2] + [len(s) + 2 for s in labels]), len(labels) * rh + 2
         bw, bh = min(w, inner + 6), body + 2
         x, y = (w - bw) // 2, max(0, (h - bh) // 2)
         d["box"] = (y, x, bh, bw)
@@ -1027,18 +1342,19 @@ class App:
             self.put(y + 2, x + (bw - len(d["text"])) // 2, d["text"], curses.A_BOLD, width=bw - 4)
             bx = x + (bw - row) // 2
             for i, s in enumerate(labels):
-                d["rects"].append((y + 4, bx, bx + len(s)))
+                d["rects"].append((y + 4, bx, bx + len(s), i))
                 bx = self.put(y + 4, bx, s, self.color(TEXT, i == d["pick"], bold=True)) + 2
         else:
             for i, s in enumerate(labels):
-                sel = i == d["pick"]
-                self.put(y + 2 + i, x + 2, " " * (bw - 4), self.color(TEXT, sel))
-                self.put(y + 2 + i, x + 3, s, self.color(TEXT, sel, bold=sel), width=bw - 6)
-                d["rects"].append((y + 2 + i, x + 2, x + bw - 2))
+                sel, top = i == d["pick"], y + 2 + i * rh
+                for dy in range(rh):  # every line of the row is part of the row
+                    self.put(top + dy, x + 2, " " * (bw - 4), self.color(TEXT, sel))
+                    d["rects"].append((top + dy, x + 2, x + bw - 2, i))
+                self.put(top + (rh - 1) // 2, x + 3, s, self.color(TEXT, sel, bold=sel), width=bw - 6)
 
     def dialog_mouse(self, mx, my):
         d = self.dialog
-        for i, (y, x0, x1) in enumerate(d["rects"]):
+        for y, x0, x1, i in d["rects"]:  # (row, from, to, option): a tall row has one rect a line
             if my == y and x0 <= mx < x1:
                 d["pick"] = i
                 self.dialog_key(10)
@@ -1066,6 +1382,7 @@ class App:
         text = set_key(text, "lobby", "theme", st.theme)
         text = set_key(text, "lobby", "timeout", f"{st.timeout:g}")
         text = set_key(text, "projects", "sort", st.sort)
+        text = set_key(text, "lobby", "animation", st.anim)
         if "inizio" in (i["fixed"] for i in st.items[:st.fixed]):
             text = set_key(text, "arturo", "inizio", "yes" if st.inizio else "no")
         CONFIG_PATH.write_text(text)
@@ -1165,7 +1482,7 @@ class App:
         y += 1
         if n.kind != "project":
             block("about", n.about or T("{n} projects · ←→ to fold", n=count_projects(n)))
-            return
+            return y
         p = n.project
         y += 1
         if p:
@@ -1191,6 +1508,19 @@ class App:
         if p:
             block("progress", p.get("riga") or p.get("prossimo"))
             block("about", p.get("descrizione"), self.color(DIM))
+        return y
+
+    def draw_chair(self, y, x, cols, rows):
+        """The lobby chair in a box of characters, in the style the setup picks (or the config says)."""
+        style = self.setup.anim if self.setup else self.cfg.get("lobby", "animation")
+        theme = self.setup.theme if self.setup else self.cfg.get("lobby", "theme")
+        accent = self.cfg.get("lobby", "accent").strip()
+        accent = int(accent) if accent.isdigit() else THEMES.get(theme, THEMES["claude"])[0]
+        if accent not in self.shades:
+            self.shades[accent] = {"seat": ramp(accent), "metal": ramp(250)}
+        shades = self.shades[accent]
+        color = lambda part, light: shades["seat"][7] if part is None else shades[part][min(7, int(light * 8))]
+        self.canvas.show(self.scr, y, x, cols, rows, style, self.chair, time.monotonic() * 0.9, 0.32, color)
 
     # actions
     def project_cmd(self, n):
@@ -1274,11 +1604,11 @@ class App:
         if self.wizard:
             self.wizard_key(k)
             return
-        if k == curses.KEY_MOUSE:
-            self.on_mouse()
-            return
         if self.dialog:
             self.dialog_key(k)
+            return
+        if k == ord("?") and not self.searching:  # while searching "?" is typed into the query
+            self.commands()
             return
         if self.setup:
             self.setup_key(k)
@@ -1344,26 +1674,92 @@ class App:
                 subprocess.run([REVEAL, n.folder], capture_output=True)
                 self.message = T("folder revealed")
 
-    def on_mouse(self):
-        try:
-            _, mx, my, _, b = curses.getmouse()
-        except curses.error:
+    def read_key(self):
+        """A key, or a mouse event as (button, x, y, released), read from the SGR sequence ESC [ < b ; x ; y M|m.
+        The curses of macOS reports a drag and the wheel down alike, and loses presses: lobby reads them itself."""
+        k = self.scr.getch()
+        if k != 27:
+            return k
+        self.scr.nodelay(True)
+        seq = ""
+        while len(seq) < 20:
+            c = self.scr.getch()
+            if c == -1:
+                break
+            seq += chr(c)
+            if chr(c) in "Mm":
+                break
+        self.scr.timeout(100)
+        event = sgr_mouse(seq)
+        if not event:
+            for c in reversed(seq):  # esc and then other keys, typed fast: they are read next
+                curses.ungetch(ord(c))
+        return event or 27
+
+    def on_mouse(self, b, mx, my, released):
+        """A tap acts on release, only if the finger stayed put; a drag scrolls the list under the finger."""
+        if b & 64:  # the wheel, or a swipe on a phone: 64 up, 65 down; a swipe sends many, so one row each
+            self.scroll_rows((1 if b & 1 else -1) * (1 if self.touch else 3))
             return
-        click = b & (curses.BUTTON1_CLICKED | curses.BUTTON1_PRESSED | curses.BUTTON1_DOUBLE_CLICKED)
+        if b & 3:  # middle or right button
+            return
+        if b & 32:  # a drag, with the button held
+            if self.press:
+                self.drag(my)
+            return
+        if not released:
+            self.press = [my, my, False]  # where it started, where the list last moved, moved
+            return
+        press, self.press = self.press, None
+        if press and not press[2]:
+            self.tap(mx, press[0])
+
+    def drag(self, my):
+        p = self.press
+        if abs(my - p[0]) >= 2:  # a finger wobbles a line: that is still a tap
+            p[2] = True
+        step = 3 if self.touch and not self.setup else 1  # one row per row height
+        while abs(my - p[1]) >= step:
+            d = 1 if my < p[1] else -1  # finger up: the list moves up, later rows come in
+            p[1] -= d * step
+            self.scroll_rows(d)
+
+    def scroll_rows(self, d):
+        """The list moves d rows, the cursor with it so it stays on screen; no wrapping round the ends."""
+        if self.setup:
+            self.setup_key(curses.KEY_DOWN if d > 0 else curses.KEY_UP)
+        elif self.list and not self.dialog:
+            self.scroll = max(0, min(self.scroll + d, len(self.list) - 1))
+            self.cur = max(0, min(self.cur + d, len(self.list) - 1))
+            self.settle(1 if d > 0 else -1)
+
+    def tap(self, mx, my):
+        if self.footer_rows[0] <= my < self.footer_rows[1]:  # a key hint is a button
+            key = next((k for x0, x1, k in self.footer_at if x0 <= mx < x1), "")
+            code = {"⏎": 10, "esc": 27}.get(key, ord(key) if len(key) == 1 else None)
+            if code is not None:
+                self.on_key(code)
+            return
+        if not self.dialog and my < self.header_rows:  # the title bar: "‹ back" and ⋯
+            key = next((k for x0, x1, k in self.header_at if x0 <= mx < x1), "")
+            if key:
+                self.on_key(27 if key == "esc" else ord(key))
+            return
         if self.dialog or self.setup:
-            if click:
-                self.dialog_mouse(mx, my) if self.dialog else self.setup_mouse(my)
+            self.dialog_mouse(mx, my) if self.dialog else self.setup_mouse(my)
             return
-        if b & getattr(curses, "BUTTON4_PRESSED", 0):
-            self.move(-3)
-        elif b & getattr(curses, "BUTTON5_PRESSED", 1 << 21):
-            self.move(3)
-        elif click:
-            i = self.scroll + my - self.list_y
-            if 0 <= i < len(self.list) and self.list[i][0]:
-                if i == self.cur or b & curses.BUTTON1_DOUBLE_CLICKED:
-                    self.activate(self.list[i][0])
+        i = self.list_at.get(my)
+        if i is not None and self.list[i][0]:
+            n = self.list[i][0]
+            if self.touch and n.kind == "project" and mx >= self.lw - 3:  # its ⋯
                 self.cur = i
+                self.row_menu(n)
+                return
+            # touch: one tap opens; mouse: the first click selects, the second opens
+            if i == self.cur or self.touch:
+                self.cur = i
+                self.activate(n)
+            self.cur = i
 
     def run(self):
         self.scr.timeout(100)  # redraw the countdown ten times a second
@@ -1371,8 +1767,12 @@ class App:
             if self.deadline and time.monotonic() >= self.deadline:
                 return self.default_choice()
             self.draw()
-            k = self.scr.getch()
-            if k != curses.KEY_RESIZE:
+            k = self.read_key()
+            if isinstance(k, tuple):
+                if not self.wizard:
+                    self.deadline, self.message = None, ""
+                    self.on_mouse(*k)
+            elif k != curses.KEY_RESIZE:
                 self.on_key(k)
         return self.choice
 
@@ -1380,9 +1780,14 @@ class App:
 def main(scr, cfg):
     curses.curs_set(0)
     init_colors(cfg.get("lobby", "theme"), cfg.get("lobby", "accent"))
-    curses.mousemask(curses.ALL_MOUSE_EVENTS)
-    curses.mouseinterval(200)
-    return App(scr, cfg).run()
+    # the mouse in SGR mode with drags (1006, 1002), read by App.read_key rather than by curses
+    sys.stdout.write("\033[?1002h\033[?1006h")
+    sys.stdout.flush()
+    try:
+        return App(scr, cfg).run()
+    finally:
+        sys.stdout.write("\033[?1002l\033[?1006l")
+        sys.stdout.flush()
 
 
 def check():
@@ -1408,8 +1813,20 @@ def check():
     st = Setup(cfg, arturo=True)
     assert last_worked(Node("a", "project", None, {"data": "2026-01-02"})) > \
         last_worked(Node("b", "project", None, {"data": "2026-01-01"})) > last_worked(Node("c", "project")) == 0
-    assert st.fixed == 5 and "~" not in st.roots(), "the fixed setup rows are never folders"
+    assert st.fixed == 6 and "~" not in st.roots(), "the fixed setup rows are never folders"
+    assert sgr_mouse("[<0;5;3M") == (0, 4, 2, False) and sgr_mouse("[<65;1;1m") == (65, 0, 0, True)
+    assert sgr_mouse("[A") is None, "an arrow key is not the mouse"
+    dots = cells(chair_model(), 8, 4, "braille", 0.5, 0.3, lambda part, light: 200)
+    assert dots and all(0x2800 < ord(ch) <= 0x28ff and bg == -1 for _, _, ch, _, bg in dots), "braille: dots, one colour"
+    halves = cells(chair_model(), 8, 4, "3d", 0.5, 0.3, lambda part, light: 200)
+    assert halves and {ch for _, _, ch, _, _ in halves} <= {"▀", "▄"}
     assert all(len(t) == 6 and all(0 <= c < 256 for c in t) for t in THEMES.values()), "six xterm-256 colours a theme"
+    assert rgb(16) == (0, 0, 0) and rgb(231) == (255, 255, 255) and rgb(244) == (128, 128, 128)
+    assert ramp(214)[-1] == 214 and len(set(ramp(250))) > 4, "shades end on the colour itself"
+    pix = render(chair_model(), 24, 24, 0.5, 0.3, lambda part, light: 1 + int(light * 7))
+    assert 100 < sum(c is not None for c in pix) < 24 * 24 and pix[0] is None, "the chair fills part of the frame"
+    assert len(smooth(chair_model(), 12, 12, 0.5, 0.3, lambda part, light: 200)) == 144
+    print(f"device: {device_mode(cfg)}")
     listed = rows(top, "")
     assert listed[0][0] and listed[-1][0], "spacers only between rows"
     assert all(a[0] or b[0] for a, b in zip(listed, listed[1:])), "no double spacers"

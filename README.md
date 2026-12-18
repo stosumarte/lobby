@@ -12,6 +12,13 @@ Or pick a project and land in its folder with [Claude Code](https://claude.com/c
 - **New project**: pick where it goes, type a name, the folder is created and claude starts inside it.
 - **Details** beside the tree: git branch and changes, Claude sessions already open in that folder.
 - **Search** by scattered letters: `/` then `lwl` finds `led_wall`.
+- **Touch screens**: a phone or tablet listed in `[devices]` gets rows three lines high, opens with a tap,
+  scrolls with a drag, and has a title bar three rows high with `‹ back` on the pages below the list and a
+  `⋯` button for the command list. Each project ends with its own `⋯`: resume, shell, Finder, its window.
+  A tap opens only when the finger stays put, so a drag never starts anything.
+- **Command list**: `?` (or `⋯` on a touch screen) lists every action of the screen with its key.
+- **A chair** turns at the bottom left of the details panel, drawn live in 3D in your theme's colour.
+  `animation` in the setup: 3D, still, braille dots (turning or still), or none.
 - One file, Python 3 standard library only. Any error drops you into the shell, so a tab is never stuck.
 
 ## Install
@@ -119,6 +126,8 @@ accent =
 check_updates = yes
 # what you read: en, it, or auto (from $LANG); keys are the same in every language
 language = auto
+# the chair in the details panel: 3d (turning), static, braille, braille_static or off
+animation = 3d
 
 [projects]
 # folders shown as sections, comma separated, ~ and globs allowed
@@ -137,7 +146,14 @@ snake_case_names = yes
 shell =
 claude = claude
 btop = btop
+
+[devices]
+# touch screens reaching this terminal over SSH or mosh: name = address, touch (or keyboard)
+phone = 100.64.0.1, touch
 ```
+
+The address in `[devices]` is the first field of `SSH_CONNECTION`; inside tmux lobby asks for the
+client in use, so one session shared by a laptop and a phone shows each its own mode.
 
 How the tree is read: every folder in `roots` is a section, and each of its subfolders is a project.
 A subfolder whose name starts with `_` is a group, and the folders inside it are projects.
