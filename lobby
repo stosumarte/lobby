@@ -830,11 +830,11 @@ class App:
         self.press = None  # a finger or button down: [start row, row of the last scroll, moved]
         self.lw, self.header_at, self.header_rows = 0, [], 1  # list width; title bar buttons and height
         self.list = rows(self.top, "")
-        self.list_y = 4
+        self.list_y, self.list_room = 4, 0  # first row of the list; its height in lines
         self.wizard = None  # new project form: {"step", "targets", "pick", "name", "error"}
         self.choice = None
         self.dialog = None  # a popup over the screen, see open_dialog
-        self.row_at = {}
+        self.row_at, self.setup_rh = {}, 1  # setup: screen row -> item; lines per row
         self.touch = device_mode(cfg) == "touch"
         self.list_at = {}  # screen row -> list index, for the mouse
         self.footer_at, self.footer_rows = [], ()  # key hints; on a touch screen big buttons
@@ -892,8 +892,7 @@ class App:
         h, w = scr.getmaxyx()
         self.list = rows(self.top, self.query)
         self.settle()
-        # short screens (a phone in landscape) drop the blank rows and the footer rule;
-        # touch screens get a row of big buttons at the bottom
+        # short screens (a phone in landscape) drop the blank rows and the footer rule
         compact = h < 20
         big = self.touch and not compact
         # touch: a title bar three rows high with "‹ back" and the ⋯ button, no key hints at the bottom
@@ -950,7 +949,17 @@ class App:
             return 3 if self.list[i][0] else 0
         return 1
 
+    def max_scroll(self):
+        """The first row of the last screenful: below it the list would leave empty space."""
+        s, used = len(self.list), 0
+        while s > 0 and used + self.row_height(s - 1) <= self.list_room:
+            s -= 1
+            used += self.row_height(s)
+        return s
+
     def draw_list(self, lw, bottom):
+        self.list_room = bottom - self.list_y
+        self.scroll = min(self.scroll, self.max_scroll())
         if self.cur < self.scroll:
             self.scroll = self.cur
         while self.scroll < self.cur and sum(map(self.row_height, range(self.scroll, self.cur + 1))) > bottom - self.list_y:
@@ -1143,30 +1152,35 @@ class App:
     def draw_setup(self, lw, bottom):
         st = self.setup
         self.put(self.list_y, 3, T("SETUP"), self.color(ACCENT, bold=True))
-        # the fixed rows stay put, one line each with their label; the folders scroll under their heading
+        # the fixed rows stay put with their label; the folders scroll under their heading.
+        # touch: rows three lines high, as in the tree; two, or one, when three folders would not fit
         items = list(st.visible())
+        rows_min = st.fixed + min(3, len(items) - st.fixed)
+        self.setup_rh = rh = next((r for r in ((3, 2) if self.touch else ()) if rows_min * r + 4 <= bottom - self.list_y), 1)
         y = self.list_y + 2
         self.row_at = {}  # screen row -> item index, for the mouse
         for i, item in enumerate(items[:st.fixed]):
-            self.draw_setup_row(y, lw, item, st.pick == i)
-            self.row_at[y] = i
-            y += 1
+            self.draw_setup_row(y, rh, lw, item, st.pick == i)
+            self.row_at.update((y + dy, i) for dy in range(rh))
+            y += rh
         y += 1
         self.put(y, 3, T("FOLDERS"), self.color(ACCENT, bold=True))
         top, folders, pick = y + 1, items[st.fixed:], st.pick - st.fixed
-        view = max(1, bottom - top)
+        view = max(1, (bottom - top) // rh)
         start = max(0, min(pick - view // 2, len(folders) - view))
         for i, item in enumerate(folders[start:start + view]):
-            self.draw_setup_row(top + i, lw, item, start + i == pick)
-            self.row_at[top + i] = st.fixed + start + i
+            self.draw_setup_row(top + i * rh, rh, lw, item, start + i == pick)
+            self.row_at.update((top + i * rh + dy, st.fixed + start + i) for dy in range(rh))
         if start > 0:
             self.put(top, lw, "▲", self.color(DIM))
         if start + view < len(folders):
             self.put(bottom - 1, lw, "▼", self.color(DIM))
 
-    def draw_setup_row(self, y, lw, item, sel):
+    def draw_setup_row(self, top, rh, lw, item, sel):
+        y = top + (rh - 1) // 2  # the text line; the others are margin, part of the row
         if sel:
-            self.put(y, 1, " " * lw, self.color(TEXT, True))
+            for dy in range(rh):
+                self.put(top + dy, 1, " " * lw, self.color(TEXT, True))
             self.put(y, 1, "›", self.color(TEXT, True, bold=True))
         if item.get("fixed"):  # enter opens its list, ←→ step through it
             label, options, now = self.fixed_options(item["fixed"])
@@ -1363,15 +1377,19 @@ class App:
         if not (y <= my < y + bh and x <= mx < x + bw):
             self.dialog_key(27)
 
-    def setup_mouse(self, my):
-        """A click picks a row; a click on the picked row (or on a fixed one) acts like enter."""
-        i = self.row_at.get(my)
+    def setup_mouse(self, mx, my):
+        """A click picks a row; a click on the picked row (or on a fixed one, or any tap on a touch screen)
+        acts like enter. A click on a folder's ▸ or ▾ unfolds or folds it."""
+        st = self.setup
+        i = self.row_at.get(my) if mx <= self.lw else None
         if i is None:
             return
-        if i == self.setup.pick or i < self.setup.fixed:
-            self.setup.pick = i
+        item, again = list(st.visible())[i], i == st.pick
+        st.pick = i
+        if not item.get("fixed") and item["kids"] != [] and mx < 5 + 4 * item["depth"]:
+            st.fold(item, not item["open"])
+        elif again or i < st.fixed or self.touch:
             self.setup_key(10)
-        self.setup.pick = i
 
     def save_setup(self):
         st = self.setup
@@ -1718,7 +1736,7 @@ class App:
         p = self.press
         if abs(my - p[0]) >= 2:  # a finger wobbles a line: that is still a tap
             p[2] = True
-        step = 3 if self.touch and not self.setup else 1  # one row per row height
+        step = self.setup_rh if self.setup else 3 if self.touch else 1  # one row per row height
         while abs(my - p[1]) >= step:
             d = 1 if my < p[1] else -1  # finger up: the list moves up, later rows come in
             p[1] -= d * step
@@ -1729,8 +1747,14 @@ class App:
         if self.setup:
             self.setup_key(curses.KEY_DOWN if d > 0 else curses.KEY_UP)
         elif self.list and not self.dialog:
-            self.scroll = max(0, min(self.scroll + d, len(self.list) - 1))
-            self.cur = max(0, min(self.cur + d, len(self.list) - 1))
+            top = self.max_scroll()
+            new = max(0, min(self.scroll + d, top))
+            while 0 < new < top and self.row_height(new) == 0:  # a spacer has no height on touch: skip it
+                new += 1 if d > 0 else -1
+            if new == self.scroll:  # at an end: nothing moves, the cursor neither
+                return
+            self.cur = max(0, min(self.cur + new - self.scroll, len(self.list) - 1))
+            self.scroll = new
             self.settle(1 if d > 0 else -1)
 
     def tap(self, mx, my):
@@ -1746,9 +1770,9 @@ class App:
                 self.on_key(27 if key == "esc" else ord(key))
             return
         if self.dialog or self.setup:
-            self.dialog_mouse(mx, my) if self.dialog else self.setup_mouse(my)
+            self.dialog_mouse(mx, my) if self.dialog else self.setup_mouse(mx, my)
             return
-        i = self.list_at.get(my)
+        i = self.list_at.get(my) if mx <= self.lw else None  # the panel on the right is not the list
         if i is not None and self.list[i][0]:
             n = self.list[i][0]
             if self.touch and n.kind == "project" and mx >= self.lw - 3:  # its ⋯
