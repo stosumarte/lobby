@@ -338,6 +338,16 @@ def git(folder):
     return _git_cache[folder]
 
 
+def client_in_use(out):
+    """The pid of the tmux client in use, from the window's width and then a line for each client: width,
+    control mode, last activity, pid. tmux gives a window the size of the client in use (window-size
+    latest), so the widths tell; the activity can't, as a control mode client (iTerm2's tmux -CC) keeps
+    the one of when it attached. It only parts two clients of the same width."""
+    width, *clients = out.splitlines() or [""]
+    return max(((w == width, control == "1", int(activity), pid)
+                for w, control, activity, pid in (c.split(" ") for c in clients)), default=("",))[-1]
+
+
 def device_mode(cfg):
     """touch or keyboard: the [devices] line of the address this terminal is reached from."""
     table = {}
@@ -349,7 +359,10 @@ def device_mode(cfg):
         return "keyboard"
     conn = os.environ.get("SSH_CONNECTION", "")
     if os.environ.get("TMUX"):  # the server's environment is stale: ask the client in use
-        pid = subprocess.run(["tmux", "display", "-p", "#{client_pid}"], capture_output=True, text=True).stdout.strip()
+        pane = os.environ.get("TMUX_PANE", "")
+        pid = client_in_use(subprocess.run(
+            ["tmux", "display", "-p", "-t", pane, "#{window_width}", ";", "list-clients", "-t", pane, "-F",
+             "#{client_width} #{client_control_mode} #{client_activity} #{client_pid}"], capture_output=True, text=True).stdout)
         env = subprocess.run(["ps", "-E", "-o", "command=", "-p", pid], capture_output=True, text=True).stdout \
             if pid.isdigit() else ""
         m = re.search(r"\bSSH_CONNECTION=(\S+)", env)
@@ -847,7 +860,7 @@ class App:
         self.choice = None
         self.dialog = None  # a popup over the screen, see open_dialog
         self.row_at, self.setup_rh = {}, 1  # setup: screen row -> item; lines per row
-        self.touch = device_mode(cfg) == "touch"
+        self.touch, self.width, self.moved_at = False, 0, 0  # set by draw, which asks again when the width changes
         self.list_at = {}  # screen row -> list index, for the mouse
         self.footer_at, self.footer_rows = [], ()  # key hints; on a touch screen big buttons
         self.canvas, self.chair, self.shades = Canvas(), chair_model(), {}
@@ -907,6 +920,10 @@ class App:
         scr = self.scr
         scr.erase()
         h, w = scr.getmaxyx()
+        if w != self.width:  # opened, or another device took the window over
+            self.width, touch = w, device_mode(self.cfg) == "touch"
+            if touch != self.touch:  # the rows move: the tap that took the window over must not open a new one
+                self.touch, self.press, self.moved_at = touch, None, time.monotonic()
         self.list = rows(self.top, self.query)
         self.settle()
         # short screens (a phone in landscape) drop the blank rows and the footer rule
@@ -1748,7 +1765,8 @@ class App:
                 self.drag(my)
             return
         if not released:
-            self.press = [my, my, False]  # where it started, where the list last moved, moved
+            if time.monotonic() - self.moved_at > 0.5:  # else it was aimed at the rows before they moved
+                self.press = [my, my, False]  # where it started, where the list last moved, moved
             return
         press, self.press = self.press, None
         if press and not press[2]:
@@ -1884,6 +1902,11 @@ def check():
     pix = render(chair_model(), 24, 24, 0.5, 0.3, lambda part, light: 1 + int(light * 7))
     assert 100 < sum(c is not None for c in pix) < 24 * 24 and pix[0] is None, "the chair fills part of the frame"
     assert len(smooth(chair_model(), 12, 12, 0.5, 0.3, lambda part, light: 200)) == 144
+    iterm, phone = "225 1 100 1", "67 0 500 2"
+    assert client_in_use(f"67\n{iterm}\n{phone}") == "2", "the window is as wide as the phone"
+    assert client_in_use(f"225\n{iterm}\n{phone}") == "1", "the phone attached but idle: iTerm2"
+    assert client_in_use(f"180\n{iterm}\n{phone}") == "1", "an iTerm2 tab with a width of its own"
+    assert client_in_use(f"67\n67 0 900 3\n{phone}") == "3" and client_in_use("67\n") == client_in_use("") == ""
     print(f"device: {device_mode(cfg)}")
     listed = rows(top, "")
     assert listed[0][0] and listed[-1][0], "spacers only between rows"
