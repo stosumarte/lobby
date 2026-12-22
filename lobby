@@ -27,7 +27,7 @@ import colorsys, configparser, curses, glob, json, math, os, pwd, re, shlex, shu
 import urllib.request
 from pathlib import Path
 
-__version__ = "0.3.4"  # bump it and push to main: CI checks the script and publishes the release
+__version__ = "0.3.5"  # bump it and push to main: CI checks the script and publishes the release
 
 HOME = Path.home()
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
