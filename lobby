@@ -27,13 +27,16 @@ import colorsys, configparser, curses, glob, json, math, os, pwd, re, shlex, shu
 import urllib.request
 from pathlib import Path
 
-__version__ = "0.3.5"  # bump it and push to main: CI checks the script and publishes the release
+__version__ = "0.4.0"  # bump it and push to main: CI checks the script and publishes the release
 
 HOME = Path.home()
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
 LOGIN = "-" + os.path.basename(SHELL)
 CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "lobby" / "config.ini"
 LATEST_PATH = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "lobby" / "latest"
+DEVICES_PATH = LATEST_PATH.with_name("devices.json")
+TAILSCALE = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
+TAILNET = re.compile(r"100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fd7a:115c:a1e0:")  # the addresses it gives
 REPO = "stosumarte/lobby"
 REVEAL = "open" if sys.platform == "darwin" else "xdg-open"
 
@@ -168,10 +171,11 @@ inizio = yes
 open = claude '/inizio {slug}'
 
 [devices]
-# touch screens that reach this terminal over SSH or mosh: name = address, touch (or keyboard).
+# phones and tablets that reach this terminal over Tailscale are touch by themselves; here go the ones it
+# can't tell, or that you want otherwise: name = address, touch or keyboard.
 # The address is the first field of SSH_CONNECTION; inside tmux, of the client in use.
 # Touch: taller rows, a tap opens, the key hints at the bottom are buttons. Other devices: keyboard.
-# phone = 100.64.0.1, touch
+# phone = 192.168.1.20, touch
 
 [launchers]
 # entries above the tree, top to bottom: label = command (empty = plain shell).
@@ -348,17 +352,43 @@ def client_in_use(out):
                 for w, control, activity, pid in (c.split(" ") for c in clients)), default=("",))[-1]
 
 
+def is_touch(status, addr):
+    """True for the address of a phone or a tablet in `tailscale status --json`, None for one that isn't there."""
+    return next((p.get("OS") in ("iOS", "android") for p in (status.get("Peer") or {}).values()
+                 if addr in (p.get("TailscaleIPs") or [])), None)
+
+
+def tailscale_mode(addr):
+    """touch or keyboard for an address of Tailscale. It can take half a second to answer, so the answer is kept
+    in the cache: a device keeps its address."""
+    if not TAILNET.match(addr):
+        return "keyboard"
+    try:
+        known = json.loads(DEVICES_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    if addr not in known:
+        try:
+            out = subprocess.run([TAILSCALE, "status", "--json"], capture_output=True, text=True, timeout=3).stdout
+            touch = is_touch(json.loads(out), addr)
+            if touch is not None:
+                known[addr] = "touch" if touch else "keyboard"
+                DEVICES_PATH.parent.mkdir(parents=True, exist_ok=True)
+                DEVICES_PATH.write_text(json.dumps(known), encoding="utf-8")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    return known.get(addr, "keyboard")
+
+
 def device_mode(cfg):
-    """touch or keyboard: the [devices] line of the address this terminal is reached from."""
+    """touch or keyboard for the address this terminal is reached from: its [devices] line, else what Tailscale says."""
     table = {}
     for _, value in cfg.items("devices"):
         parts = [p.strip() for p in value.split(",")]
         if len(parts) == 2:
             table[parts[0]] = parts[1]
-    if not table:
-        return "keyboard"
     conn = os.environ.get("SSH_CONNECTION", "")
-    if os.environ.get("TMUX"):  # the server's environment is stale: ask the client in use
+    if os.environ.get("TMUX") and shutil.which("tmux"):  # the server's environment is stale: ask the client in use
         pane = os.environ.get("TMUX_PANE", "")
         pid = client_in_use(subprocess.run(
             ["tmux", "display", "-p", "-t", pane, "#{window_width}", ";", "list-clients", "-t", pane, "-F",
@@ -367,7 +397,8 @@ def device_mode(cfg):
             if pid.isdigit() else ""
         m = re.search(r"\bSSH_CONNECTION=(\S+)", env)
         conn = m.group(1) if m else ""
-    return "touch" if table.get(conn.split()[0] if conn else "") == "touch" else "keyboard"
+    addr = conn.split()[0] if conn else ""
+    return ("touch" if table[addr] == "touch" else "keyboard") if addr in table else tailscale_mode(addr)
 
 
 def short_date(iso):
@@ -1907,6 +1938,10 @@ def check():
     assert client_in_use(f"225\n{iterm}\n{phone}") == "1", "the phone attached but idle: iTerm2"
     assert client_in_use(f"180\n{iterm}\n{phone}") == "1", "an iTerm2 tab with a width of its own"
     assert client_in_use(f"67\n67 0 900 3\n{phone}") == "3" and client_in_use("67\n") == client_in_use("") == ""
+    status = {"Peer": {"a": {"OS": "android", "TailscaleIPs": ["100.64.0.3"]},
+                       "b": {"OS": "linux", "TailscaleIPs": ["100.64.0.4"]}}}
+    assert [is_touch(status, f"100.64.0.{n}") for n in (3, 4, 5)] == [True, False, None]
+    assert TAILNET.match("100.127.0.1") and not TAILNET.match("100.128.0.1") and not TAILNET.match("192.168.1.2")
     print(f"device: {device_mode(cfg)}")
     listed = rows(top, "")
     assert listed[0][0] and listed[-1][0], "spacers only between rows"
