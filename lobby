@@ -16,7 +16,7 @@ its projects, todos and handoffs show up too.
 
 Keys: arrows move, left/right fold, enter launches, / searches, esc = first launcher,
 u updates lobby when the title bar shows a new version, c opens the setup screen.
-On projects: s shell, r resume, g jump to an open session, o reveal the folder.
+On projects: i /inizio (the ones Arturo knows), s shell, r resume, g jump to an open session, o reveal the folder.
 Config: ~/.config/lobby/config.ini (lobby --print-config shows the defaults).
 First launch, with no config yet: a setup screen asks which folders hold your projects,
 or hands the job to Claude Code (a); lobby --setup opens it again.
@@ -27,7 +27,7 @@ import colorsys, configparser, curses, glob, json, math, os, pwd, re, shlex, shu
 import urllib.request
 from pathlib import Path
 
-__version__ = "0.3.3"  # bump it and push to main: CI checks the script and publishes the release
+__version__ = "0.3.4"  # bump it and push to main: CI checks the script and publishes the release
 
 HOME = Path.home()
 SHELL = os.environ.get("SHELL") or pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
@@ -161,9 +161,10 @@ snake_case_names = no
 [arturo]
 # read projects, todos and handoffs from the Arturo plugin: auto or off
 enabled = auto
-# enter on a project Arturo knows: yes runs open below, no starts an empty session ([projects] open)
+# enter on a project Arturo knows: yes runs open below, no starts an empty session ([projects] open);
+# i runs open below either way
 inizio = yes
-# the command for inizio = yes; {slug} is its Arturo name
+# the /inizio command; {slug} is the project's Arturo name
 open = claude '/inizio {slug}'
 
 [devices]
@@ -1098,7 +1099,10 @@ class App:
         if n and n.kind in ("section", "group"):
             keys += [("←→", "fold"), ("⏎", "toggle")]
         elif n and n.kind == "project":
-            keys += [("⏎", "open"), ("s", "shell"), ("r", "resume"), ("o", "reveal")]
+            keys.append(("⏎", "open"))
+            if self.inizio_cmd(n):
+                keys.append(("i", "/inizio"))
+            keys += [("s", "shell"), ("r", "resume"), ("o", "reveal")]
             if self.can_jump(n):
                 keys.append(("g", "jump"))
         elif n:
@@ -1108,7 +1112,7 @@ class App:
 
     def row_menu(self, n):
         """The ⋯ at the end of a project row on a touch screen: that project's actions, as a list."""
-        self.commands(n.name, ("⏎", "r", "s", "o", "g"))
+        self.commands(n.name, ("⏎", "i", "r", "s", "o", "g"))
 
     def commands(self, title=None, only=None):
         """The command list (? or the ⋯ in the title bar): every action of this screen with its key;
@@ -1557,11 +1561,10 @@ class App:
         self.canvas.show(self.scr, y, x, cols, rows, style, self.chair, time.monotonic() * 0.9, 0.32, color)
 
     # actions
-    def project_cmd(self, n):
+    def inizio_cmd(self, n):
+        """The /inizio command of a project Arturo knows, "" for the others."""
         slug = (n.project or {}).get("slug", "")
-        if slug and re.fullmatch(r"[\w.-]+", slug) and self.cfg.getboolean("arturo", "inizio"):
-            return self.cfg.get("arturo", "open").replace("{slug}", slug)
-        return self.cfg.get("projects", "open")
+        return self.cfg.get("arturo", "open").replace("{slug}", slug) if re.fullmatch(r"[\w.-]+", slug) else ""
 
     def activate(self, n, mode="open"):
         if n.kind in ("section", "group"):
@@ -1582,7 +1585,8 @@ class App:
         elif mode == "resume":
             self.choice = (n.folder, self.cfg.get("projects", "resume"))
         else:
-            self.choice = (n.folder, self.project_cmd(n))
+            inizio = mode == "inizio" or self.cfg.getboolean("arturo", "inizio")
+            self.choice = (n.folder, inizio and self.inizio_cmd(n) or self.cfg.get("projects", "open"))
 
     def clean_name(self, name):
         name = name.strip()
@@ -1698,7 +1702,9 @@ class App:
         elif k == ord("u") and self.updates.notice():
             self.choice = (None, self.updates.command())
         elif n and n.kind == "project":
-            if k == ord("s"):
+            if k == ord("i") and self.inizio_cmd(n):
+                self.activate(n, "inizio")
+            elif k == ord("s"):
                 self.activate(n, "shell")
             elif k == ord("r"):
                 self.activate(n, "resume")

@@ -82,6 +82,7 @@ To update, run the `curl` line again. `lobby --version` tells which one you have
 | `↑` `↓` | move (also `ctrl-p` `ctrl-n`, page up/down, mouse wheel) |
 | `←` `→` | fold and unfold a section or group |
 | `enter` | start the launcher, open claude in the project, fold a section |
+| `i` | open claude with `/inizio <project>`, whatever `enter` does (projects the Arturo plugin knows) |
 | `s` | shell in the project folder |
 | `r` | resume one of the project's past Claude conversations |
 | `g` | jump to the Claude session already open in that project (tmux) |
@@ -168,7 +169,7 @@ Sections follow the order of `roots`; inside a section the groups come first, th
 If the Arturo plugin for Claude Code is installed, lobby also shows each project's last handoff,
 open and overdue todos and where it stands, and opens known projects with `/inizio <project>`.
 Turn it off with `enabled = off` in an `[arturo]` section; `inizio = no` keeps the rest and opens projects
-in an empty Claude session.
+in an empty Claude session: `i` still starts one with `/inizio <project>`.
 
 ## Releasing
 
