@@ -135,7 +135,7 @@ DEFAULT_CONFIG = """\
 autostart = yes
 # seconds before the first launcher starts by itself; 0 waits forever
 timeout = 5
-# colours: claude, ember, ocean, forest, violet or mono (256-colour terminals)
+# colours: claude, ember, ocean, forest, violet, mono or dusk (256-colour terminals)
 theme = claude
 # xterm-256 colour of the title bar and the highlight; empty = the theme's
 accent =
@@ -654,6 +654,7 @@ THEMES = {
     "forest": (150, 101, 108, 186, 174, 236),
     "violet": (141, 245, 115, 223, 204, 60),
     "mono": (252, 243, 250, 250, 203, 238),
+    "dusk": (135, 244, 114, 222, 167, 60),  # by Pyetro, the colours of dusk in intercom
 }
 
 
