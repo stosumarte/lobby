@@ -98,7 +98,7 @@ Any key stops the countdown.
 
 The first time lobby opens, with no config yet, it asks which folders hold your projects.
 Its first row picks the language, English or Italian: only the labels change, the keys stay the same.
-The second picks the colour theme (claude, ember, ocean, forest, violet, mono), shown as you switch.
+The second picks the colour theme (claude, ember, ocean, forest, violet, mono, dusk), shown as you switch.
 The third sets the timer of the first launcher: never, or 3 to 30 seconds.
 The fourth orders the projects: A to Z, or recent first (the newest of Arturo's last handoff,
 the folder's last change and the last git change).
@@ -121,7 +121,7 @@ Optional: `~/.config/lobby/config.ini`. Every key has a default; `lobby --print-
 autostart = yes
 # seconds before the first launcher starts; 0 waits forever
 timeout = 5
-# colours: claude, ember, ocean, forest, violet or mono (256-colour terminals)
+# colours: claude, ember, ocean, forest, violet, mono or dusk (256-colour terminals)
 theme = claude
 # xterm-256 colour of the title bar and the highlight; empty = the theme's
 accent =
